@@ -55,12 +55,13 @@ from ui_panels import (
     show_topmost_message, get_main_window, set_status_message,
     create_workflow_panel, create_layer_panel, update_workflow_status as _update_ws,
     sync_layer_panel as _sync_layer_panel, get_user_segment_params,
+    get_curvature_segment_params,
     get_sensor_parameters_dialog, show_usage_instructions, build_workflow_snapshot,
     format_workflow_snapshot, retranslate_panels,
     create_operation_panel, update_operation_panel,
 )
 from workers import TaskRunner, supports_background_occ_objects
-from runtime_environment import select_qt_binding
+from runtime_environment import select_qt_binding, runtime_working_directory
 from export_utils import write_path_pose_csv, write_speed_plan_csv
 from speed_planning_core import ConstraintProfile, plan_speed_profile
 from speed_planning_ui import (
@@ -84,7 +85,8 @@ from i18n import (
     subscribe_language_changed, tr,
 )
 from model_drop import install_model_drop_support
-from surface_segmentation import is_surface_patch
+from patch_geometry import is_patch_record as is_surface_patch
+from curvature_segmentation import recommend_curvature_config, segment_curvature_adaptive
 from ui_theme import (
     apply_application_theme, create_primary_toolbar, decorate_action,
     retranslate_ribbon, ribbon_page, set_ribbon_size,
@@ -370,9 +372,12 @@ def run_background_task(title, message, fn, on_success, on_error=None):
     return task_runner.run(title, message, fn, on_success, failure)
 
 
-def run_occ_native_task(title, message, fn, on_success, on_error=None):
+def run_occ_native_task(title, message, fn, on_success, on_error=None, cancel_event=None):
     """Run an OCC object-producing task on a version-compatible thread."""
     if OCC_BACKGROUND_OBJECTS_SUPPORTED:
+        if cancel_event is not None:
+            return task_runner.run(title, message, fn, on_success, on_error,
+                                   cancel_event=cancel_event)
         return run_background_task(
             title, message, fn, on_success, on_error)
 
@@ -617,7 +622,7 @@ def _clear_runtime_scene():
     global _awaiting_face_selection
     _awaiting_face_selection = False
     _clear_selected_face_highlight(update=False)
-    erase_all_safely(display)
+    erase_all_safely(display, release_adaptive=True)
     center_points_objects.clear()
     normal_line_objects.clear()
 
@@ -798,7 +803,7 @@ def import_model_from_path(file_path):
         # Commit atomically only after parsing succeeds. Cancelling or a read
         # error leaves the previously loaded model and downstream state intact.
         _clear_selected_face_highlight(update=False)
-        erase_all_safely(display)
+        erase_all_safely(display, release_adaptive=True)
         state.reset_all()
         _awaiting_face_selection = False
         state.current_shape = new_shape
@@ -1038,6 +1043,78 @@ def segment_faces(event=None):
     except Exception as e:
         print("Error segmenting faces: {}".format(str(e)))
         traceback.print_exc()
+
+
+def segment_faces_curvature(event=None):
+    """Independent third method; the existing auto segmentation stays unchanged."""
+    from dataclasses import asdict
+    from threading import Event
+    if not state.current_shape:
+        show_topmost_message(tr("common.prompt"), tr("message.require.model"))
+        return
+    source = state.selected_face if state.selected_face is not None else state.current_shape
+    selected_index = state.selected_face_source_index
+    try:
+        recommended = recommend_curvature_config(source)
+        saved = state.curvature_segmentation_parameters
+        # Recommendations track the selected target. Saved overrides only apply
+        # when returning to the same target (or restoring its workstation).
+        target = selected_index if state.selected_face is not None else -1
+        current = saved.get("values", {}) if saved.get("target", -1) == target else {}
+        config = get_curvature_segment_params(recommended, current=current)
+        if config is None:
+            return
+    except Exception as error:
+        show_topmost_message(tr("common.error"), str(error), type="error")
+        return
+    cancelled = Event()
+    reference = state.original_face_normal
+    if reference is not None:
+        reference = gp_Vec(reference.X(), reference.Y(), reference.Z())
+
+    def success(result):
+        if cancelled.is_set():
+            set_status_message(tr("message.curvature.cancelled"))
+            return
+        faces, diagnostics = result
+        if selected_index >= 0:
+            for face in faces:
+                face.source_face_index = selected_index + 1
+        state.current_faces = faces
+        state.surface_patches = list(faces)
+        state.invalidate_after_segmentation()
+        state.selected_face = None
+        state.selected_face_source_index = -1
+        state.original_face_normal = None
+        state.last_segmentation_diagnostics = diagnostics
+        state.segmentation_parameters = dict(asdict(config), strategy="curvature_adaptive")
+        state.curvature_segmentation_parameters = {"target": target, "values": asdict(config)}
+        _record_operation("segment_curvature_adaptive", state.segmentation_parameters,
+                          summary="{} patches".format(len(faces)))
+        _do_render()
+        _update_workflow(tr("message.curvature.complete", count=len(faces)))
+        if diagnostics["unmet_region_count"]:
+            show_topmost_message(tr("dialog.segmentation_partial.title"),
+                                 tr("message.curvature.partial", count=diagnostics["unmet_region_count"]),
+                                 type="warning")
+        elif diagnostics["undefined_curvature_probes"]:
+            show_topmost_message(tr("dialog.segmentation_diagnostics.title"),
+                                 tr("message.curvature.fallback"), type="warning")
+
+    def failure(error):
+        if cancelled.is_set():
+            set_status_message(tr("message.curvature.cancelled"))
+            return
+        set_status_message(tr("message.curvature.failed"))
+        show_topmost_message(tr("common.error"),
+                             tr("message.segmentation.failed", error=error), type="error")
+
+    set_status_message(tr("message.curvature.running"))
+    run_occ_native_task(tr("action.segment_curvature"), tr("message.curvature.running"),
+                        lambda: segment_curvature_adaptive(source, config,
+                                                          cancelled=cancelled.is_set,
+                                                          reference_normal=reference),
+                        success, failure, cancel_event=cancelled)
 
 
 def get_centers(event=None, render=True):
@@ -1760,7 +1837,7 @@ def capture_current_robodk_station_mapping(event=None):
             tr("message.extrinsic.capture_failed", error=e), type="error")
         return
     default_path = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "calibration",
+        str(runtime_working_directory()), "calibration",
         "robodk_live_station_mapping.json")
     file_path, _ = QtWidgets.QFileDialog.getSaveFileName(
         get_main_window(), tr("file.save_robodk_mapping.title"),
@@ -2523,6 +2600,7 @@ def run():
     _add_translated_action("Model Processing", select_single_face,
                            "action.select_single_face")
     _add_translated_action("Model Processing", segment_faces, "action.segment_faces")
+    _add_translated_action("Model Processing", segment_faces_curvature, "action.segment_curvature")
     _add_translated_action("Model Processing", get_centers, "action.get_centers")
     _add_translated_action("Model Processing", generate_center_viewpoints,
                            "action.generate_center_viewpoints")

@@ -15,7 +15,7 @@ from pathlib import Path
 import sys
 
 from robodk_discovery import discover_robodk_api_path
-from runtime_environment import configure_runtime, select_qt_binding
+from runtime_environment import configure_runtime, select_qt_binding, runtime_working_directory
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -113,7 +113,7 @@ def main(argv=None):
                           "diagnostics": diagnostics}, ensure_ascii=False, indent=2))
         return 0 if patches and not diagnostics.get("warnings") else 1
 
-    os.chdir(str(PROJECT_ROOT))
+    os.chdir(str(runtime_working_directory()))
     from main import run
     run()
     return 0

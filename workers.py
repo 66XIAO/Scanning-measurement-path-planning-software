@@ -50,9 +50,13 @@ class TaskRunner:
         self.active_workers = []
         self.active_progress_dialogs = []
 
-    def run(self, title, message, work_fn, success_fn, error_fn=None):
+    def run(self, title, message, work_fn, success_fn, error_fn=None, cancel_event=None):
         parent = self.get_parent()
         progress = self.QtWidgets.QProgressDialog(message, None, 0, 0, parent)
+        if cancel_event is not None:
+            from i18n import tr
+            progress.setCancelButtonText(tr("common.cancel"))
+            progress.canceled.connect(cancel_event.set)
         progress.setWindowTitle(title)
         progress.setWindowModality(self.QtCore.Qt.WindowModal)
         progress.setMinimumDuration(0)
@@ -65,6 +69,10 @@ class TaskRunner:
         self.active_progress_dialogs.append(progress)
 
         def cleanup():
+            if cancel_event is not None:
+                # Closing a QProgressDialog can emit canceled on some bindings;
+                # successful cleanup must not turn the result into a cancel.
+                progress.canceled.disconnect(cancel_event.set)
             progress.close()
             if worker in self.active_workers:
                 self.active_workers.remove(worker)

@@ -1,0 +1,57 @@
+# 项目说明
+
+本项目是基于 PythonOCC / OpenCASCADE 和 Qt 的机器人曲面扫描路径规划桌面软件。
+主要流程为 CAD 导入、曲面分割、视点生成与筛选、开放路径规划、速度规划、
+位姿变换及 RoboDK 可达性分析。总体介绍见 `README_zh-CN.md`，文档索引见 `docs/README.md`。
+
+## 主要入口
+
+- `main.py`：界面初始化与业务流程；`state.py`：应用状态和下游结果失效管理。
+- `cad_io.py`：STEP / IGES 读取；`geometry.py`：几何工具、等参数线分割及分割策略入口。
+- `surface_segmentation.py`：XOY 网格裁剪、连通区域分组与 `SurfacePatch` 数据结构。
+- `curvature_segmentation.py`：独立的曲率自适应分割与 `AdaptivePatch`；`patch_geometry.py`：区域记录的下游几何适配。
+- `viewpoints.py`：视点生成与筛选；`planning.py`：顺序、贪心、ABC、MSCGA 路径规划。
+- `speed_planning_core.py`：速度规划；`robodk_bridge.py`：RoboDK 接口。
+- `workstation_io.py`：`.swstation` 工作站保存与恢复。
+- `tests/`：单元测试；`scripts/`：模型验证及界面检查脚本；`locales/`：中英文界面资源。
+
+## 启动与环境
+
+在项目根目录使用 `start_software.cmd` 或 `run_integrated_app.ps1` 启动。
+`start_software.cmd --check` 仅检查运行环境。环境配置见 `docs/user/ENVIRONMENT_NOTES.md`。
+几何测试依赖 PythonOCC；阅读测试结果时注意相关测试可能因缺少 OCC 而跳过。
+
+## 打包与发布
+
+- `build_software.cmd` 使用已有项目环境生成 PyInstaller 目录包；参数和成品结构见
+  `docs/user/PACKAGING.md`，实现为 `scripts/build_software.ps1`、`scripts/build_software.py`
+  及 `config/SurfaceScanPlanner.spec`。
+- `dist/` 下各版本目录相互独立，可清理旧版本；构建失败也可能留下不完整目录。
+  保留包应有 `build-info.json` 的通过记录，并用包内 `check_environment.cmd` 检查。
+  发布时复制整个 `SurfaceScanPlanner/`，保留 `_internal/` 及全部依赖资源。
+- `build/packaging-tools/` 存放后续构建要复用的打包工具，不属于重复发布包。
+
+## 分割实现与数据约定
+
+- 统一入口为 `geometry.segment_model`，函数默认策略为 `equal_param`。
+- `equal_param`：每个原始面按 UV 参数范围等分，使用等参数曲线和
+  `BOPAlgo_Splitter` 切割，返回 `TopoDS_Face`；等参数不保证等物理尺寸或等面积。
+- `mesh_grid`：按待处理对象的 X/Y 包围范围建立 U×V 网格，裁剪源三角形，
+  每个原始面、每个网格单元内再按连通分量生成 `SurfacePatch`，保留源 CAD 面引用。
+- `main.segment_faces` 使用 `strategy="auto"`；有选中面时仅处理该面，否则处理整个模型。
+  自动策略通过 `inspect_shape_topology` 检查线环：任一面的 wire 数大于 1 时，
+  整个待处理对象走 `mesh_grid`，否则走 `equal_param`，不是逐面混合分派。
+- `state.current_faces` 可包含 `TopoDS_Face`、`SurfacePatch` 或 `AdaptivePatch`；下游通过
+  `patch_geometry.is_patch_record` 识别区域记录，不将新区域伪装成 U/V 网格面片。
+  分割更新后通过 `state.invalidate_after_segmentation()` 使旧下游结果失效。
+- 分割说明见 `docs/architecture/CAR_DOOR_SEGMENTATION.md` 和
+  `docs/user/CAR_DOOR_SEGMENTATION_GUIDE.md`；相关测试为
+  `tests/test_surface_segmentation.py`、`tests/test_segmentation_diagnostics.py`。
+- 曲率方法通过独立按钮与 `segment_curvature_adaptive` 调用，不加入旧方法的 `auto` 分派。
+  操作方式及参数见 `docs/user/CURVATURE_SEGMENTATION.md`；真实模型验证脚本为
+  `scripts/validate_curvature_segmentation.py`，输出保存在 Git 忽略的 `diagnostics/curvature_adaptive/`。
+- 含 `AdaptivePatch` 的工作站使用格式版本 2；加载器兼容版本 1、2。原有结果继续写版本 1。
+- 自适应区域边界的 compound / AIS 对象由 viewer 缓存并复用；更换区域集合时移除旧对象。
+  `EraseAll` 只隐藏对象，不要在每次重绘时重新创建大量边界边。
+- 本机测试需按 `config/local_environment.ps1` 的已有环境加载 `runtime_environment.configure_runtime()`，
+  再导入 OCC；直接使用 PATH 中的默认 Python 不等于项目运行环境。

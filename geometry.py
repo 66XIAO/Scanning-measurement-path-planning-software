@@ -27,9 +27,9 @@ from OCC.Display.OCCViewer import rgb_color
 
 from surface_segmentation import (
     inspect_shape_topology,
-    is_surface_patch,
     segment_shape_mesh_grid,
 )
+from patch_geometry import is_patch_record as is_surface_patch
 
 
 # Boolean splits on imported STEP geometry inherit the source model's edge and
@@ -68,6 +68,8 @@ def calculate_face_normal(face, reference_normal=None):
     """
     if is_surface_patch(face):
         normal = gp_Vec(face.normal.X(), face.normal.Y(), face.normal.Z())
+        if getattr(face, "strategy", "") == "curvature_adaptive" and reference_normal is None:
+            return normal
         return _align_normal(normal, reference_normal)
     try:
         adaptor = BRepAdaptor_Surface(face)

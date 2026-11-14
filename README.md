@@ -42,6 +42,7 @@ The following screenshots illustrate representative stages of the software workf
 - **3D CAD processing**
   - CAD model loading and visualization based on OpenCASCADE / PythonOCC.
   - Surface segmentation and workpiece coordinate-system construction.
+  - Independent [curvature-adaptive segmentation](docs/user/CURVATURE_SEGMENTATION.md), with region boundaries, CAD representative points and optional detailed parameters.
   - Interactive layer/display management for model, viewpoints, paths, and related geometric elements.
 
 - **Scanning viewpoint generation**

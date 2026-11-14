@@ -646,6 +646,70 @@ def get_user_segment_params(parent=None, current=None):
         return DEFAULT_SEGMENT_U, DEFAULT_SEGMENT_V
 
 
+def get_curvature_segment_params(recommended, current=None, parent=None):
+    """Detailed parameters are opt-in; saved values remain effective when hidden."""
+    from dataclasses import asdict
+    from curvature_segmentation import CurvatureConfig
+    QtCore, QtWidgets = _get_qt()
+    parent = parent or get_main_window()
+    dialog = QtWidgets.QDialog(parent)
+    dialog.setObjectName("CurvatureSegmentationDialog")
+    dialog.setWindowTitle(tr("action.segment_curvature"))
+    layout = QtWidgets.QVBoxLayout(dialog)
+    description = QtWidgets.QLabel(tr("dialog.curvature.description"))
+    description.setWordWrap(True)
+    layout.addWidget(description)
+    show_details = QtWidgets.QCheckBox(tr("dialog.curvature.details"))
+    show_details.setObjectName("ShowCurvatureDetails")
+    layout.addWidget(show_details)
+    details = QtWidgets.QWidget()
+    details.setObjectName("CurvatureDetails")
+    form = QtWidgets.QFormLayout(details)
+    fields = {}
+    defaults = asdict(recommended)
+    values = dict(defaults)
+    values.update({key: value for key, value in (current or {}).items() if key in defaults})
+    for name in ("max_size", "deviation", "normal_angle_deg", "min_size", "max_regions"):
+        if name == "max_regions":
+            widget = QtWidgets.QSpinBox()
+            widget.setRange(1, 100000)
+        else:
+            widget = QtWidgets.QDoubleSpinBox()
+            widget.setDecimals(8 if name != "normal_angle_deg" else 2)
+            widget.setRange(1e-8, 89.99 if name == "normal_angle_deg" else 1e12)
+            widget.setSuffix(" °" if name == "normal_angle_deg" else " mm")
+        widget.setObjectName("Curvature_" + name)
+        widget.setValue(values[name])
+        fields[name] = widget
+        form.addRow(tr("dialog.curvature." + name), widget)
+    reset = QtWidgets.QPushButton(tr("dialog.curvature.reset"))
+    reset.clicked.connect(lambda: [fields[key].setValue(value) for key, value in defaults.items()])
+    form.addRow(reset)
+    layout.addWidget(details)
+    details.hide()
+    show_details.toggled.connect(details.setVisible)
+    buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+    _translate_dialog_buttons(QtWidgets, buttons)
+    layout.addWidget(buttons)
+    result = []
+
+    def accept():
+        try:
+            config = CurvatureConfig(**{key: widget.value() for key, widget in fields.items()}).validate()
+        except ValueError as error:
+            QtWidgets.QMessageBox.warning(dialog, tr("common.error"), str(error))
+            show_details.setChecked(True)
+            return
+        result.append(config)
+        dialog.accept()
+
+    buttons.accepted.connect(accept)
+    buttons.rejected.connect(dialog.reject)
+    if (getattr(dialog, "exec", None) or dialog.exec_)() != QtWidgets.QDialog.Accepted:
+        return None
+    return result[0]
+
+
 def get_sensor_parameters_dialog(parent=None, current_config=None):
     """Show a single dialog for sensor width/height/depth.
 

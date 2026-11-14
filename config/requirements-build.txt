@@ -1,0 +1,3 @@
+# Build tooling only. CAD/Qt/NumPy come from the existing, working runtime.
+PyInstaller==6.17.0
+pyinstaller-hooks-contrib==2025.10

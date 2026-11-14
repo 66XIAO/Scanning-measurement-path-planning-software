@@ -23,7 +23,8 @@ from geometry import (
     display_workpiece_coordinate_system,
 )
 from config import NUM_CANDIDATES_PER_FACE
-from surface_segmentation import is_surface_patch
+from patch_geometry import is_patch_record as is_surface_patch
+from curvature_segmentation import is_adaptive_patch
 from workers import supports_background_occ_objects
 
 
@@ -83,10 +84,12 @@ def clear_interactive_selection(display):
         display.selected_shapes = []
 
 
-def erase_all_safely(display):
+def erase_all_safely(display, release_adaptive=False):
     """Clear selection ownership before delegating to OCCViewer.EraseAll."""
     clear_interactive_selection(display)
     display.EraseAll()
+    if release_adaptive:
+        _clear_adaptive_boundary_cache(display)
 
 
 def _build_patch_edge_compound(patches):
@@ -100,6 +103,49 @@ def _build_patch_edge_compound(patches):
             builder.Add(compound, edge)
             edge_count += 1
     return compound, edge_count
+
+
+def _build_adaptive_boundary_compound(patches):
+    compound = TopoDS_Compound()
+    builder = BRep_Builder()
+    builder.MakeCompound(compound)
+    seen = set()
+    for patch in patches:
+        if not is_adaptive_patch(patch):
+            continue
+        for first, second in patch.boundary_segments:
+            key = tuple(sorted((tuple(round(x, 8) for x in first),
+                                tuple(round(x, 8) for x in second))))
+            if key in seen:
+                continue
+            seen.add(key)
+            p, q = gp_Pnt(*first), gp_Pnt(*second)
+            if p.Distance(q) > 1e-9:
+                builder.Add(compound, BRepBuilderAPI_MakeEdge(p, q).Edge())
+    return compound, len(seen)
+
+
+def _clear_adaptive_boundary_cache(display):
+    cached = getattr(display, "_adaptive_boundary_cache", None)
+    if cached is not None:
+        for handle in cached[2]:
+            display.Context.Remove(handle, False)
+        display._adaptive_boundary_cache = None
+
+
+def _display_adaptive_boundaries(display, patches):
+    # EraseAll only hides AIS objects; recreating a large boundary compound on
+    # every redraw retains thousands of hidden edges in the native context.
+    # Keep geometry and AIS handles alive and redisplay the same object instead.
+    cached = getattr(display, "_adaptive_boundary_cache", None)
+    if cached is not None and cached[0] is patches:
+        for handle in cached[2]:
+            display.Context.Display(handle, False)
+        return
+    _clear_adaptive_boundary_cache(display)
+    boundaries, count = _build_adaptive_boundary_compound(patches)
+    handles = display.DisplayShape(boundaries, color=CANDIDATE, update=False) if count else []
+    display._adaptive_boundary_cache = (patches, boundaries, handles)
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +172,9 @@ def render_scene(display, vis, current_shape, current_faces,
     """
     try:
         erase_all_safely(display)
+        cached = getattr(display, "_adaptive_boundary_cache", None)
+        if cached is not None and cached[0] is not current_faces:
+            _clear_adaptive_boundary_cache(display)
         workpiece_coordinate_system_objects.clear()
         coordinate_systems.clear()
         optimal_path_objects.clear()
@@ -144,6 +193,8 @@ def render_scene(display, vis, current_shape, current_faces,
                         if is_surface_patch(patch):
                             display.DisplayShape(
                                 patch.center, color=colors[i % len(colors)], update=False)
+                    if any(is_adaptive_patch(patch) for patch in current_faces):
+                        _display_adaptive_boundaries(display, current_faces)
                 elif LEGACY_OCC_SAFE_RENDERING:
                     # OCCT 7.4 can calculate valid BOP faces but may access-
                     # violate in TKV3d while the viewer triangulates dozens of

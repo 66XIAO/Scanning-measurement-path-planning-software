@@ -5,7 +5,9 @@
 - [Integrated workflow and launcher](user/README_INTEGRATED.md)
 - [Scanner-to-tool calibration guide](user/CALIBRATION_GUIDE.md)
 - [Existing Conda environment notes](user/ENVIRONMENT_NOTES.md)
+- [Windows packaging and release commands](user/PACKAGING.md)
 - [Car-door segmentation and scanner-grid guide](user/CAR_DOOR_SEGMENTATION_GUIDE.md)
+- [Curvature-adaptive segmentation](user/CURVATURE_SEGMENTATION.md)
 
 ## Architecture
 

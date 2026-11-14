@@ -29,10 +29,12 @@ from pose_transform import parse_extrinsic_config
 from speed_planning_core import SpeedPlanPoint, SpeedPlanResult
 from state import AppState, ViewpointRecord
 from surface_segmentation import SurfacePatch, is_surface_patch
+from curvature_segmentation import AdaptivePatch, is_adaptive_patch
+from patch_geometry import is_patch_record
 
 
 FORMAT_NAME = "software_optimizing_workstation"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 APPLICATION_VERSION = "1.0"
 MAX_MEMBER_BYTES = 256 * 1024 * 1024
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024
@@ -214,7 +216,22 @@ def _state_document(state, geometry_ids):
 
     faces = []
     for face in state.current_faces:
-        if is_surface_patch(face):
+        if is_adaptive_patch(face):
+            faces.append({
+                "kind": "adaptive_patch", "source_geometry_id": gid(face.source_face),
+                "source_face_index": face.source_face_index, "region_id": face.region_id,
+                "center": _point(face.center), "normal": _point(face.normal),
+                "area": face.area, "triangle_count": face.triangle_count,
+                "bounds": _json_safe(face.bounds),
+                "representative_uv": _json_safe(face.representative_uv),
+                "boundary_segments": _json_safe(face.boundary_segments),
+                "curvature_max": face.curvature_max,
+                "sampled_deviation": face.sampled_deviation,
+                "sampled_normal_angle_deg": face.sampled_normal_angle_deg,
+                "size": face.size, "depth": face.depth,
+                "termination": face.termination, "violations": face.violations,
+            })
+        elif is_surface_patch(face):
             faces.append({
                 "kind": "surface_patch", "source_geometry_id": gid(face.source_face),
                 "source_face_index": int(face.source_face_index),
@@ -257,6 +274,7 @@ def _state_document(state, geometry_ids):
         },
         "parameters": {
             "segmentation": _json_safe(state.segmentation_parameters),
+            "curvature_segmentation": _json_safe(state.curvature_segmentation_parameters),
             "algorithms": _json_safe(state.algorithm_parameters),
             "sensor_size": _json_safe(state.sensor_size_config),
         },
@@ -331,7 +349,7 @@ def _collect_geometry(state):
     add(state.current_shape, "model")
     add(state.selected_face, "selected_face")
     for index, face in enumerate(state.current_faces):
-        add(face.source_face if is_surface_patch(face) else face, "face_{}".format(index))
+        add(face.source_face if is_patch_record(face) else face, "face_{}".format(index))
     for index, item in enumerate(state.sensor_volumes_list):
         add(item[0], "sensor_{}".format(index))
     ids = {id(shape): "g{:06d}".format(index) for index, (shape, _label) in enumerate(shapes)}
@@ -381,7 +399,8 @@ def save_workstation(path, snapshot):
             with open(disk_path, "rb") as stream:
                 checksums[name] = hashlib.sha256(stream.read()).hexdigest()
         manifest = {
-            "format": FORMAT_NAME, "format_version": FORMAT_VERSION,
+            "format": FORMAT_NAME,
+            "format_version": FORMAT_VERSION if any(is_adaptive_patch(p) for p in snapshot.state.current_faces) else 1,
             "workstation_id": snapshot.state.workstation_id,
             "created_at": snapshot.state.workstation_created_at,
             "saved_at": _utc_now(), "length_unit": "mm",
@@ -438,7 +457,7 @@ def _validate_archive(path, load_geometry=True):
         manifest = json.loads(archive.read(MANIFEST_NAME).decode("utf-8"))
         if manifest.get("format") != FORMAT_NAME:
             raise WorkstationError("Not a supported workstation archive")
-        if int(manifest.get("format_version", -1)) != FORMAT_VERSION:
+        if int(manifest.get("format_version", -1)) not in (1, FORMAT_VERSION):
             raise WorkstationError("Unsupported workstation format version")
         checksums = manifest.get("members")
         if not isinstance(checksums, dict):
@@ -496,6 +515,23 @@ def load_workstation(path):
         for item in geo.get("current_faces", []):
             if item.get("kind") == "brep":
                 state.current_faces.append(shape(item.get("geometry_id"), required=True))
+            elif item.get("kind") == "adaptive_patch":
+                patch = AdaptivePatch(
+                    source_face=shape(item.get("source_geometry_id"), required=True),
+                    source_face_index=int(item["source_face_index"]), region_id=int(item["region_id"]),
+                    center=_make_point(item["center"]), normal=_make_vec(item["normal"]),
+                    area=float(item["area"]), triangle_count=int(item["triangle_count"]),
+                    bounds=tuple(float(x) for x in item["bounds"]),
+                    representative_uv=tuple(float(x) for x in item["representative_uv"]),
+                    boundary_segments=[tuple(tuple(_point(_make_point(p))) for p in edge)
+                                       for edge in item["boundary_segments"]],
+                    curvature_max=float(item["curvature_max"]),
+                    sampled_deviation=float(item["sampled_deviation"]),
+                    sampled_normal_angle_deg=float(item["sampled_normal_angle_deg"]),
+                    size=float(item["size"]), depth=int(item["depth"]),
+                    termination=str(item["termination"]), violations=list(item["violations"]))
+                state.current_faces.append(patch)
+                state.surface_patches.append(patch)
             elif item.get("kind") == "surface_patch":
                 patch = SurfacePatch(
                     source_face=shape(item.get("source_geometry_id"), required=True),
@@ -515,6 +551,7 @@ def load_workstation(path):
 
         params = document.get("parameters", {})
         state.segmentation_parameters = dict(params.get("segmentation", {}))
+        state.curvature_segmentation_parameters = dict(params.get("curvature_segmentation", {}))
         state.algorithm_parameters = dict(params.get("algorithms", {}))
         state.sensor_size_config = dict(params.get("sensor_size", {}))
         data = document.get("geometry_data", {})

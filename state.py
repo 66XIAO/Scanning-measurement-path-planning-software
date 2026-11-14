@@ -39,6 +39,7 @@ class AppState:
     model_source_name: str = ""
     model_source_format: str = ""
     segmentation_parameters: dict = field(default_factory=dict)
+    curvature_segmentation_parameters: dict = field(default_factory=dict)
     algorithm_parameters: dict = field(default_factory=dict)
     collision_results: list = field(default_factory=list)
     operation_history: list = field(default_factory=list)
@@ -156,6 +157,7 @@ class AppState:
         self.model_source_name = ""
         self.model_source_format = ""
         self.segmentation_parameters.clear()
+        self.curvature_segmentation_parameters.clear()
         self.algorithm_parameters.clear()
         self.collision_results.clear()
         self.operation_history.clear()
@@ -165,6 +167,7 @@ class AppState:
         self.model_source_name = ""
         self.model_source_format = ""
         self.segmentation_parameters.clear()
+        self.curvature_segmentation_parameters.clear()
         self.algorithm_parameters.clear()
         self.current_shape = None
         self.current_faces.clear()

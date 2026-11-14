@@ -12,7 +12,7 @@ or RoboDK connection objects.
   collision results, path and speed data, calibration, layer visibility,
   camera state, and the operation log.
 - `geometry/*.brep`: the current model, selected/segmented BREP faces, source
-  faces referenced by `SurfacePatch`, and completed sensor-volume geometry.
+  faces referenced by `SurfacePatch` / `AdaptivePatch`, and completed sensor-volume geometry.
 - `source/original.*`: the imported STEP/IGES file when it is still available
   at save time. Loading never depends on the original path.
 
@@ -29,7 +29,12 @@ geometry references, and path indices before returning a candidate state. The
 GUI commits that candidate only after validation and restores the prior state
 if display reconstruction fails.
 
-Version 1 rejects newer format versions. It is intended for compatible
+The current loader accepts versions 1 and 2. Version 2 adds independent
+curvature-adaptive regions, including source-face identity, representative UV,
+boundaries, geometry diagnostics, and saved detailed parameters. Archives with
+only the original region types are still written as version 1; archives containing
+`AdaptivePatch` records use version 2 and require the updated application.
+Older version-1-only applications reject version 2. The format is intended for compatible
 PythonOCC/OpenCASCADE installations and does not promise arbitrary cross-OCC
 compatibility. RoboDK import/reachability data is retained as historical
 evidence only and must be revalidated against the live station.

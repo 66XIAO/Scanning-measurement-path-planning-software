@@ -10,6 +10,38 @@ import runtime_environment as runtime
 
 
 class RuntimeEnvironmentTests(unittest.TestCase):
+    def test_frozen_runtime_ignores_development_prefix_and_uses_bundled_qt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'build-runtime.json').write_text('{"qt":"PySide6"}', encoding='utf-8')
+            (root / 'PySide6/plugins/platforms').mkdir(parents=True)
+            values = {'SCANNING_APP_OCC_PREFIX': 'missing-development-machine',
+                      'SCANNING_APP_QT_BACKEND': 'pyqt5',
+                      'QT_QPA_PLATFORM_PLUGIN_PATH': 'wrong-plugins'}
+            with mock.patch.dict(os.environ, values, clear=True), \
+                    mock.patch.object(sys, 'frozen', True, create=True), \
+                    mock.patch.object(sys, '_MEIPASS', directory, create=True), \
+                    mock.patch.object(runtime, '_FROZEN_CONFIGURED', False), \
+                    mock.patch.object(runtime, '_DLL_HANDLES', []), \
+                    mock.patch.object(os, 'add_dll_directory', create=True):
+                self.assertEqual(runtime.configure_runtime(), directory)
+                self.assertNotIn('SCANNING_APP_OCC_PREFIX', os.environ)
+                self.assertEqual(os.environ['SCANNING_APP_QT_BACKEND'], 'pyside6')
+                self.assertEqual(os.environ['QT_QPA_PLATFORM_PLUGIN_PATH'],
+                                 str(root / 'PySide6/plugins/platforms'))
+                self.assertEqual(os.environ['CSF_ShadersDirectory'], str(root / 'occt-resources/Shaders'))
+                count = len(runtime._DLL_HANDLES)
+                runtime.configure_runtime()
+                self.assertEqual(len(runtime._DLL_HANDLES), count)
+
+    def test_frozen_output_uses_user_data_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.dict(os.environ, {'LOCALAPPDATA': directory}, clear=True), \
+                    mock.patch.object(sys, 'frozen', True, create=True):
+                output = runtime.runtime_working_directory()
+                self.assertEqual(output, Path(directory) / 'SurfaceScanPlanner/data')
+                self.assertTrue((output / 'calibration').is_dir())
+
     def _prefix(self, directory, version=None):
         prefix = Path(directory)
         (prefix / 'Lib/site-packages/OCC').mkdir(parents=True)

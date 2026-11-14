@@ -13,6 +13,7 @@ ACTION_ICONS = {
     "action.import_model": "import-model", "action.clear_model": "clear",
     "action.exit_program": "exit", "action.select_single_face": "select-face",
     "action.segment_faces": "segment", "action.get_centers": "centers",
+    "action.segment_curvature": "segment",
     "action.generate_center_viewpoints": "viewpoints",
     "action.generate_candidate_viewpoints": "viewpoints",
     "action.filter_optimal_viewpoints": "optimize", "action.plan_path": "path",
@@ -64,7 +65,7 @@ RIBBON_PAGES = (
         ("ribbon.group.file", ("action.import_model", "action.clear_model")),
         ("ribbon.group.application", ("action.exit_program",)))),
     ("ribbon.path_planning", (
-        ("ribbon.group.surface", ("action.select_single_face", "action.segment_faces", "action.get_centers")),
+        ("ribbon.group.surface", ("action.select_single_face", "action.segment_faces", "action.segment_curvature", "action.get_centers")),
         ("ribbon.group.viewpoints", ("action.generate_center_viewpoints", "action.generate_candidate_viewpoints", "action.filter_optimal_viewpoints")),
         ("ribbon.group.path", ("action.connect_sequentially", "action.solve_greedy", "action.solve_abc", "action.solve_mscga", "action.plan_path")),
         ("ribbon.group.speed", ("action.plan_path_speeds",)))),

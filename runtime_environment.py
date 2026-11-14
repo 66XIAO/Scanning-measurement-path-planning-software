@@ -8,6 +8,53 @@ import sys
 
 
 _DLL_HANDLES = []  # DLL search registrations must outlive native OCC objects.
+_FROZEN_CONFIGURED = False
+
+
+def runtime_working_directory():
+    """Keep generated files outside the installed, read-only application files."""
+    if not getattr(sys, "frozen", False):
+        return Path(__file__).resolve().parent
+    directory = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "SurfaceScanPlanner/data"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "calibration").mkdir(exist_ok=True)
+    return directory
+
+
+def _configure_frozen_runtime():
+    global _FROZEN_CONFIGURED
+    root = Path(sys._MEIPASS)
+    if _FROZEN_CONFIGURED:
+        return str(root)
+    settings = json.loads((root / "build-runtime.json").read_text(encoding="utf-8"))
+    binding = settings["qt"]
+    if binding not in ("PyQt5", "PySide6"):
+        raise RuntimeError("Invalid bundled Qt binding: " + binding)
+    # Inherited development configuration must never replace bundled libraries.
+    os.environ.pop("SCANNING_APP_OCC_PREFIX", None)
+    os.environ["SCANNING_APP_QT_BACKEND"] = binding.lower()
+    for directory in (root, root / binding, root / "OCC/Core"):
+        if directory.is_dir() and hasattr(os, "add_dll_directory"):
+            _DLL_HANDLES.append(os.add_dll_directory(str(directory)))
+    plugin_candidates = (root / binding / "plugins", root / binding / "Qt5/plugins")
+    for plugins in plugin_candidates:
+        if (plugins / "platforms").is_dir():
+            os.environ["QT_PLUGIN_PATH"] = str(plugins)
+            os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(plugins / "platforms")
+            break
+    resources = root / "occt-resources"
+    os.environ["CASROOT"] = str(resources)
+    os.environ["OCCT_ESSENTIALS_ROOT"] = str(root)
+    for variable, relative in {
+        "CSF_ShadersDirectory": "Shaders", "CSF_MDTVTexturesDirectory": "Textures",
+        "CSF_UnitsLexicon": "UnitsAPI/Lexi_Expr.dat", "CSF_UnitsDefinition": "UnitsAPI/Units.dat",
+        "CSF_XSMessage": "XSMessage", "CSF_SHMessage": "SHMessage",
+        "CSF_XSTEPDefaults": "XSTEPResource", "CSF_StandardDefaults": "StdResource",
+        "CSF_PluginDefaults": "StdResource", "CSF_XmlOcafResource": "XmlOcafResource",
+    }.items():
+        os.environ[variable] = str(resources / relative)
+    _FROZEN_CONFIGURED = True
+    return str(root)
 
 
 def configure_runtime():
@@ -16,6 +63,8 @@ def configure_runtime():
     Normally the selected interpreter owns the entire stack. An optional prefix
     supports the existing same-Python-ABI interpreter workaround on Windows.
     """
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return _configure_frozen_runtime()
     configured = os.environ.get("SCANNING_APP_OCC_PREFIX", "").strip()
     if not configured:
         return None
