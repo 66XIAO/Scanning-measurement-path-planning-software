@@ -23,3 +23,4 @@ artifacts/
 
 # Optional ABC path-evolution plots (generated at runtime).
 /viz_frames/
+docs/plans/SURFACEPATH_STUDIO_MIGRATION.md

@@ -261,25 +261,6 @@ _operation_rows = []
 _operation_buttons = {}
 
 
-def apply_panel_scheme(scheme, surface_color="", text_color=""):
-    variants = {
-        "light": ("#F7FAFC", "#E7F2F9", "#263238", "#D4DCE3"),
-        "dark": ("#34424C", "#35536A", "#EBF3F8", "#526371"),
-        "high_contrast": ("#000000", "#202020", "#FFFFFF", "#FFFFFF"),
-    }
-    background, hover, foreground, border = variants.get(scheme, variants["light"])
-    if surface_color:
-        background = surface_color
-    if text_color:
-        foreground = text_color
-    style = ("QToolButton {{ text-align: left; background: {0}; color: {2}; "
-             "border: 1px solid {3}; border-radius: 6px; padding: 6px; }} "
-             "QToolButton:hover {{ background: {1}; }}").format(
-                 background, hover, foreground, border)
-    for card in _workflow_cards.values():
-        card.setStyleSheet(style)
-
-
 def create_workflow_panel():
     """Create (or show) the left-side workflow panel."""
     global _workflow_dock, _workflow_status_label, _workflow_cards
@@ -307,10 +288,10 @@ def create_workflow_panel():
     for index, key in enumerate(("model", "viewpoints", "path", "inspect", "export")):
         card = QtWidgets.QToolButton(panel)
         card.setObjectName("WorkflowCard_" + key)
+        card.setProperty("workflowCard", True)
         card.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
         card.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         card.setMinimumHeight(46)
-        card.setStyleSheet("QToolButton { text-align: left; background: #F7FAFC; border: 1px solid #D4DCE3; border-radius: 6px; padding: 6px; } QToolButton:hover { background: #E7F2F9; border-color: #8BBEDC; }")
         destination = ("ribbon.file", "ribbon.path_planning",
                        "ribbon.path_planning", "ribbon.collision",
                        "ribbon.calibration_export")[index]
@@ -331,9 +312,6 @@ def create_workflow_panel():
     _workflow_dock.setMinimumWidth(210)
     main_window.addDockWidget(QtCore.Qt.LeftDockWidgetArea, _workflow_dock)
     main_window.resizeDocks([_workflow_dock], [240], QtCore.Qt.Horizontal)
-    settings = QtCore.QSettings(QtCore.QSettings.IniFormat, QtCore.QSettings.UserScope,
-                                "ScanningPathPlanner", "UI")
-    apply_panel_scheme(str(settings.value("colorScheme", "light")))
     update_workflow_status(tr("common.ready"))
 
 

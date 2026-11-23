@@ -7,8 +7,8 @@
 ## 主要入口
 
 - `main.py`：界面初始化与业务流程；`state.py`：应用状态和下游结果失效管理。
-- `ui_theme.py`：全局主题与命令区；数字输入框显式定义上下按钮和箭头样式，
-  箭头由 Qt 绘制并随 QApplication 缓存，避免原生按钮混绘及 SVG 插件差异。
+- `ui_theme.py`：全局主题与命令区。应用调色板和样式表共用配色，覆盖弹出列表、输入框、
+  选中项、表格和停靠面板。小箭头、勾选标记和停靠按钮由 Qt 绘制并随 QApplication 缓存。
 - `cad_io.py`：STEP / IGES 读取；`geometry.py`：几何工具、等参数线分割及分割策略入口。
 - `surface_segmentation.py`：XOY 网格裁剪、连通区域分组与 `SurfacePatch` 数据结构。
 - `curvature_segmentation.py`：独立的曲率自适应分割与 `AdaptivePatch`；`patch_geometry.py`：区域记录的下游几何适配。
@@ -22,6 +22,8 @@
 在项目根目录使用 `start_software.cmd` 或 `run_integrated_app.ps1` 启动。
 `start_software.cmd --check` 仅检查运行环境。环境配置见 `docs/user/ENVIRONMENT_NOTES.md`。
 几何测试依赖 PythonOCC；阅读测试结果时注意相关测试可能因缺少 OCC 而跳过。
+配色回归见 `tests/test_ui_theme.py`，检查实际绘制的下拉项、选中项和帮助文本。
+Windows Qt 5 的离屏插件若没有加载字体，运行这些像素测试时将 `QT_QPA_FONTDIR` 指向系统 `Fonts` 目录。
 
 ## 打包与发布
 
