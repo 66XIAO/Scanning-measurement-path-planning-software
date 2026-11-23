@@ -65,6 +65,10 @@ def run():
             dialog = app.activeModalWidget()
             details = dialog.findChild(main.QtWidgets.QWidget, "CurvatureDetails")
             checkbox = dialog.findChild(main.QtWidgets.QCheckBox, "ShowCurvatureDetails")
+            mode = dialog.findChild(main.QtWidgets.QComboBox, "CurvatureMode")
+            assert mode.currentData() == "target_count"
+            dialog.findChild(main.QtWidgets.QSpinBox, "CurvatureTargetCount").setValue(25)
+            dialog.findChild(main.QtWidgets.QCheckBox, "CurvatureExactCount").setChecked(True)
             assert not details.isVisible()
             dialog.grab().save(str(output / "parameters_collapsed.png"))
             checkbox.setChecked(True)
@@ -87,7 +91,7 @@ def run():
     wait()
     print("GUI segmentation completed", flush=True)
     count = len(main.state.current_faces)
-    assert count > 0 and main.state.last_segmentation_diagnostics["status"] == "complete"
+    assert count == 25 and main.state.last_segmentation_diagnostics["status"] == "complete"
     capture_scene("adaptive_regions")
     committed_faces = main.state.current_faces
     with mock.patch.object(main, "get_curvature_segment_params", return_value=config):
@@ -118,6 +122,8 @@ def run():
     main.open_workstation_from_path(str(archive), confirm_changes=False)
     assert len(main.state.current_faces) == count
     assert main.state.last_segmentation_diagnostics["strategy"] == "curvature_adaptive"
+    assert main.state.curvature_segmentation_parameters["target_region_count"] == 25
+    assert main.state.curvature_segmentation_parameters["exact_count"] is True
     # Render the restored boundary layer with points; keep generated viewpoints
     # in state, but hide them to make the regions legible in the screenshot.
     main.state.show_all_viewpoints = False

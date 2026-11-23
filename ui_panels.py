@@ -6,10 +6,7 @@ can be imported before ``init_display()`` is called.
 
 from dataclasses import dataclass, field
 
-from config import (
-    DEFAULT_SEGMENT_U, DEFAULT_SEGMENT_V,
-    SCANNER_SAFE_PATCH_X_MM, SCANNER_SAFE_PATCH_Y_MM,
-)
+from config import DEFAULT_SEGMENT_U, DEFAULT_SEGMENT_V
 from i18n import tr
 
 
@@ -605,27 +602,8 @@ def get_user_segment_params(parent=None, current=None):
         v_spin.setRange(1, 100)
         v_spin.setValue(int(current.get("v", DEFAULT_SEGMENT_V)))
 
-        preview_label = QtWidgets.QLabel()
-
-        def update_preview():
-            preview_label.setText(
-                tr(
-                    "dialog.segment.preview",
-                    u=u_spin.value(), v=v_spin.value(),
-                    count=u_spin.value() * v_spin.value(),
-                    default_u=DEFAULT_SEGMENT_U,
-                    default_v=DEFAULT_SEGMENT_V,
-                    safe_x=SCANNER_SAFE_PATCH_X_MM,
-                    safe_y=SCANNER_SAFE_PATCH_Y_MM))
-            preview_label.setWordWrap(True)
-
-        u_spin.valueChanged.connect(update_preview)
-        v_spin.valueChanged.connect(update_preview)
-        update_preview()
-
         layout.addRow(tr("dialog.segment.u"), u_spin)
         layout.addRow(tr("dialog.segment.v"), v_spin)
-        layout.addRow(tr("dialog.segment.preview_label"), preview_label)
 
         buttons = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -647,9 +625,9 @@ def get_user_segment_params(parent=None, current=None):
 
 
 def get_curvature_segment_params(recommended, current=None, parent=None):
-    """Detailed parameters are opt-in; saved values remain effective when hidden."""
+    """Count mode by default; legacy saved thresholds retain their own mode."""
     from dataclasses import asdict
-    from curvature_segmentation import CurvatureConfig
+    from curvature_segmentation import CurvatureConfig, CurvatureRequest
     QtCore, QtWidgets = _get_qt()
     parent = parent or get_main_window()
     dialog = QtWidgets.QDialog(parent)
@@ -659,6 +637,28 @@ def get_curvature_segment_params(recommended, current=None, parent=None):
     description = QtWidgets.QLabel(tr("dialog.curvature.description"))
     description.setWordWrap(True)
     layout.addWidget(description)
+    current = current or {}
+    # Older callers passed a flat configuration; workstations stored 'values'.
+    legacy = "values" in current or "max_size" in current
+    mode = QtWidgets.QComboBox()
+    mode.setObjectName("CurvatureMode")
+    mode.addItem(tr("dialog.curvature.mode_count"), "target_count")
+    mode.addItem(tr("dialog.curvature.mode_thresholds"), "thresholds")
+    saved_mode = current.get("mode", "thresholds" if legacy else "target_count")
+    mode.setCurrentIndex(1 if saved_mode == "thresholds" else 0)
+    layout.addWidget(mode)
+    count_options = QtWidgets.QWidget()
+    count_form = QtWidgets.QFormLayout(count_options)
+    count = QtWidgets.QSpinBox()
+    count.setObjectName("CurvatureTargetCount")
+    count.setRange(1, 5000)
+    count.setValue(int(current.get("target_region_count", 100)))
+    count_form.addRow(tr("dialog.curvature.target_count"), count)
+    exact = QtWidgets.QCheckBox(tr("dialog.curvature.exact_count"))
+    exact.setObjectName("CurvatureExactCount")
+    exact.setChecked(bool(current.get("exact_count", False)))
+    count_form.addRow(exact)
+    layout.addWidget(count_options)
     show_details = QtWidgets.QCheckBox(tr("dialog.curvature.details"))
     show_details.setObjectName("ShowCurvatureDetails")
     layout.addWidget(show_details)
@@ -668,7 +668,8 @@ def get_curvature_segment_params(recommended, current=None, parent=None):
     fields = {}
     defaults = asdict(recommended)
     values = dict(defaults)
-    values.update({key: value for key, value in (current or {}).items() if key in defaults})
+    values.update({key: value for key, value in current.get("values", current).items() if key in defaults})
+    manual_values = dict(values)
     for name in ("max_size", "deviation", "normal_angle_deg", "min_size", "max_regions"):
         if name == "max_regions":
             widget = QtWidgets.QSpinBox()
@@ -683,11 +684,34 @@ def get_curvature_segment_params(recommended, current=None, parent=None):
         fields[name] = widget
         form.addRow(tr("dialog.curvature." + name), widget)
     reset = QtWidgets.QPushButton(tr("dialog.curvature.reset"))
-    reset.clicked.connect(lambda: [fields[key].setValue(value) for key, value in defaults.items()])
+    def reset_values():
+        for key, value in defaults.items():
+            fields[key].setValue(value)
+    reset.clicked.connect(reset_values)
     form.addRow(reset)
     layout.addWidget(details)
     details.hide()
     show_details.toggled.connect(details.setVisible)
+    previous_mode = [None]
+
+    def update_mode():
+        automated = mode.currentData() == "target_count"
+        if previous_mode[0] == "thresholds":
+            manual_values.update({key: widget.value() for key, widget in fields.items()})
+        display_values = current.get("auto_values", defaults) if automated else manual_values
+        for key, widget in fields.items():
+            widget.setValue(display_values.get(key, defaults[key]))
+            widget.setReadOnly(automated)
+            widget.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons if automated
+                                    else QtWidgets.QAbstractSpinBox.UpDownArrows)
+        reset.setVisible(not automated)
+        count_options.setVisible(automated)
+        description.setText(tr("dialog.curvature.description_count" if automated
+                               else "dialog.curvature.description"))
+        previous_mode[0] = mode.currentData()
+
+    mode.currentIndexChanged.connect(update_mode)
+    update_mode()
     buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
     _translate_dialog_buttons(QtWidgets, buttons)
     layout.addWidget(buttons)
@@ -695,12 +719,14 @@ def get_curvature_segment_params(recommended, current=None, parent=None):
 
     def accept():
         try:
-            config = CurvatureConfig(**{key: widget.value() for key, widget in fields.items()}).validate()
+            if mode.currentData() == "thresholds":
+                manual_values.update({key: widget.value() for key, widget in fields.items()})
+            config = CurvatureConfig(**manual_values).validate()
         except ValueError as error:
             QtWidgets.QMessageBox.warning(dialog, tr("common.error"), str(error))
             show_details.setChecked(True)
             return
-        result.append(config)
+        result.append(CurvatureRequest(config, mode.currentData(), count.value(), exact.isChecked()))
         dialog.accept()
 
     buttons.accepted.connect(accept)

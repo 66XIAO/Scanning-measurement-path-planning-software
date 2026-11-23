@@ -1,18 +1,22 @@
 from dataclasses import dataclass
 
 
+# MetraSCAN nominal stand-off distance (mm).
 VIEWPOINT_DISTANCE = 300.0
 NUM_CANDIDATES_PER_FACE = 6
 ZENITH_ANGLE_DEG = 10.0
 
-# CarDoor0808 scanner-coverage profile.  The referenced scanner note gives a
-# 130 x 120 mm theoretical footprint and half-grid edge margins of 15 / 8.5 mm.
-# Because the text does not identify which margin belongs to which footprint
-# axis, 100 x 90 mm is the conservative cell limit valid for either mapping.
-SCANNER_SAFE_PATCH_X_MM = 100.0
-SCANNER_SAFE_PATCH_Y_MM = 90.0
-DEFAULT_SEGMENT_U = 9
-DEFAULT_SEGMENT_V = 11
+# Nominal scanner data. Associating this section with the stand-off distance,
+# symmetric depth and proportional section growth are modeling assumptions.
+SCANNER_REFERENCE_WIDTH_MM = 310.0
+SCANNER_REFERENCE_HEIGHT_MM = 350.0
+SCANNER_DEPTH_OF_FIELD_MM = 250.0
+SCANNER_NEAR_DISTANCE_MM = VIEWPOINT_DISTANCE - SCANNER_DEPTH_OF_FIELD_MM / 2
+SCANNER_FAR_DISTANCE_MM = VIEWPOINT_DISTANCE + SCANNER_DEPTH_OF_FIELD_MM / 2
+# Car-door example: ceil(837 / 310), ceil(970 / 350), no added margin.
+# UV segmentation does not guarantee these physical cell dimensions.
+DEFAULT_SEGMENT_U = 3
+DEFAULT_SEGMENT_V = 3
 
 
 @dataclass

@@ -3,13 +3,41 @@
 在“路径规划”页的曲面处理组选择 **曲率自适应分割**。已选中一个 CAD 面时仅处理该面，
 否则处理整个模型。新方法采用独立算法；原有“分割面片”的等参数线 / XOY 网格自动选择逻辑保持不变。
 
-参数窗口默认隐藏详细设置，直接确认即可使用按当前对象尺寸推荐的参数。
-勾选“显示详细参数”后可修改阈值，也可恢复自动推荐值。相同对象已保存的设置会恢复，
-但详细设置仍默认隐藏。
+参数窗口提供“按目标区域数量”和“按几何阈值”两种模式，详细设置默认隐藏。
+首次默认按数量，目标 100，范围 1～5000；相同对象的模式、数量、精确选项及阈值设置会恢复。
+旧工作站只有几何阈值时按阈值模式恢复。
+
+## 按目标区域数量
+
+每个区域对应一个曲面代表点。普通模式允许 `max(1, floor(0.05*N))` 的数量误差；
+例如目标 100，接受 95～105 个。勾选“精确分割”后，必须得到恰好 N 个区域和 N 个代表点。
+完成状态显示目标和实际数量。候选视点数量仍由现有视点生成规则决定。
+
+数量优先，软件自动放宽或收紧区域尺寸、允许偏差和法向阈值。详细设置只读，
+显示首次推荐值或上次实际使用值。切换到阈值模式后可修改原有五项参数，不丢失手动设置。
+
+算法在独立副本上生成一次控制网格，缓存区域指标和 CAD 求值。以模型推荐参数为初值，
+用尺度 s 联动调整 `L=s*L0`、`deviation=s²*deviation0`、`angle=clip(s*angle0, 0.001°, 89.99°)`，
+最多进行 24 次括区间／二分评估，保留最接近的分区。
+
+数量不足时优先细分几何误差最大的区域；数量过多时，只合并同一原始面上共享非零长度边界的
+相邻区域，选择面积加权几何误差增量最小的一对。点接触不算相邻。切割后产生多个连通部分时，
+通过相邻子区域合并控制数量增量。每次调整重新计算 CAD 代表点、法向和指标，不丢弃材料区域。
+
+排序指标为区域尺寸、偏差平方根、法向变化以及曲率尺寸要求相对于初始阈值的最大归一化比值。
+相同面积下，弯曲明显的区域会优先细分；平缓区域分配较少的点。
+
+每个原始面的独立连通部分至少保留一个区域；目标小于这个下限时提示实际最小值，不跨原始面合并。
+资源或数值限制导致无法满足数量要求时失败，保留原有结果。
+诊断分别记录数量达成和几何阈值满足情况：例如把整张闭合球面作为一个区域时，数量可以达成，
+但法向变化会超过现有小于 90° 的阈值范围，诊断会保留该超限信息。
+
+数量模式与扫描仪参考截面的面积不作强制绑定；初始几何阈值由模型尺寸推荐。
+中心视点继续沿法向偏移 300 mm，其依据见车门分割用户指南中的当前设备配置。
 
 ## 原理与参数
 
-算法先在模型副本上生成带 UV 坐标的控制网格。以网格的连通性处理孔洞和裁剪边界，
+阈值模式先在模型副本上生成带 UV 坐标的控制网格。以网格的连通性处理孔洞和裁剪边界，
 在原始 CAD 曲面上求值两个主曲率，并用 `max(abs(k1), abs(k2))` 控制局部尺寸。
 每个区域还会检查 CAD 顶点、边中点及内部位置的几何偏差和法向变化；超限区域沿三维局部长轴继续细分。
 每个最终连通区域输出一个位于 CAD 有效裁剪域内的代表点及法向。
@@ -41,7 +69,8 @@
 
 ## 开发验证
 
-- 算法入口：`curvature_segmentation.segment_curvature_adaptive(shape, config=None, cancelled=None, reference_normal=None)`。
+- 算法入口：`curvature_segmentation.segment_curvature_adaptive(shape, config=None, cancelled=None, reference_normal=None, *, target_region_count=None, exact_count=False)`。
+- 数量实现：`curvature_count.py`；不传数量时保持原阈值模式。
 - 输出：`(AdaptivePatch 列表, diagnostics 字典)`；独立于原分割函数。
 - `patch_geometry.is_patch_record` 是三种分割结果接入下游几何处理的共同适配入口。
 - 单元测试：`tests/test_curvature_segmentation.py`。
@@ -52,7 +81,9 @@
 
 ```powershell
 python scripts/validate_curvature_segmentation.py '<model.igs>' --output-dir diagnostics/curvature_adaptive
+python scripts/validate_curvature_segmentation.py '<model.igs>' --target-count 50 --exact-count --output-dir diagnostics/curvature_adaptive/count50
 python scripts/curvature_ui_smoke.py '<model.igs>' diagnostics/curvature_adaptive/ui
 ```
 
 本机 BigSurface.IGS 验证文件保存在 Git 忽略的 `diagnostics/curvature_adaptive/`，不复制原始模型。
+数量模式的模型检查、保存恢复结果及界面截图入口：`diagnostics/curvature_adaptive/count_control_20261114/`。

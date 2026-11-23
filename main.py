@@ -1060,10 +1060,11 @@ def segment_faces_curvature(event=None):
         # Recommendations track the selected target. Saved overrides only apply
         # when returning to the same target (or restoring its workstation).
         target = selected_index if state.selected_face is not None else -1
-        current = saved.get("values", {}) if saved.get("target", -1) == target else {}
-        config = get_curvature_segment_params(recommended, current=current)
-        if config is None:
+        current = saved if saved.get("target", -1) == target else {}
+        request = get_curvature_segment_params(recommended, current=current)
+        if request is None:
             return
+        config = recommended if request.mode == "target_count" else request.config
     except Exception as error:
         show_topmost_message(tr("common.error"), str(error), type="error")
         return
@@ -1087,12 +1088,22 @@ def segment_faces_curvature(event=None):
         state.selected_face_source_index = -1
         state.original_face_normal = None
         state.last_segmentation_diagnostics = diagnostics
-        state.segmentation_parameters = dict(asdict(config), strategy="curvature_adaptive")
-        state.curvature_segmentation_parameters = {"target": target, "values": asdict(config)}
+        state.segmentation_parameters = dict(diagnostics["parameters"], strategy="curvature_adaptive",
+                                             mode=request.mode)
+        state.curvature_segmentation_parameters = {
+            "target": target, "values": asdict(request.config), "mode": request.mode,
+            "target_region_count": request.target_region_count, "exact_count": request.exact_count,
+            "auto_values": diagnostics["parameters"],
+        }
+        if request.mode == "target_count":
+            state.segmentation_parameters.update(target_region_count=request.target_region_count,
+                                                 exact_count=request.exact_count)
         _record_operation("segment_curvature_adaptive", state.segmentation_parameters,
                           summary="{} patches".format(len(faces)))
         _do_render()
-        _update_workflow(tr("message.curvature.complete", count=len(faces)))
+        _update_workflow(tr("message.curvature.count_complete", target=request.target_region_count,
+                            count=len(faces)) if request.mode == "target_count" else
+                         tr("message.curvature.complete", count=len(faces)))
         if diagnostics["unmet_region_count"]:
             show_topmost_message(tr("dialog.segmentation_partial.title"),
                                  tr("message.curvature.partial", count=diagnostics["unmet_region_count"]),
@@ -1113,7 +1124,11 @@ def segment_faces_curvature(event=None):
     run_occ_native_task(tr("action.segment_curvature"), tr("message.curvature.running"),
                         lambda: segment_curvature_adaptive(source, config,
                                                           cancelled=cancelled.is_set,
-                                                          reference_normal=reference),
+                                                          reference_normal=reference,
+                                                          target_region_count=(request.target_region_count
+                                                              if request.mode == "target_count" else None),
+                                                          exact_count=(request.exact_count
+                                                              if request.mode == "target_count" else False)),
                         success, failure, cancel_event=cancelled)
 
 

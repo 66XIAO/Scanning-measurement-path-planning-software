@@ -52,6 +52,14 @@ class CurvatureConfig:
 
 
 @dataclass
+class CurvatureRequest:
+    config: CurvatureConfig
+    mode: str = "target_count"
+    target_region_count: int = 100
+    exact_count: bool = False
+
+
+@dataclass
 class AdaptivePatch:
     source_face: object
     source_face_index: int
@@ -311,13 +319,7 @@ def _split(triangles, tolerance):
     return children
 
 
-def segment_curvature_adaptive(shape, config=None, cancelled=None, reference_normal=None):
-    """Return ``(list[AdaptivePatch], diagnostics)`` without modifying *shape*."""
-    started = time.perf_counter()
-    config = config or recommend_curvature_config(shape)
-    if isinstance(config, dict):
-        config = CurvatureConfig(**config)
-    config.validate()
+def _prepare_control_mesh(shape, config, cancelled, reference_normal):
     _check_cancel(cancelled)
     # Meshing a private copy prevents worker meshing from changing the viewer's
     # cached triangulation or the two other segmentation algorithms' input.
@@ -363,6 +365,39 @@ def segment_curvature_adaptive(shape, config=None, cancelled=None, reference_nor
         raise ValueError("Region limit is smaller than the number of source components")
     if triangle_count > 300000:
         raise ValueError("Control mesh exceeds 300000 triangles; increase the deviation tolerance")
+    return pending, contexts, source_area, triangle_count, linear_deflection, tolerance
+
+
+def _make_patch(triangles, face, depth, metric, tolerance, region_id,
+                termination="satisfied", violations=None):
+    boundaries = [tuple(tuple(float(x) for x in p) for p in owners[0][1:])
+                  for owners in _edge_map(triangles, tolerance).values() if len(owners) == 1]
+    return AdaptivePatch(
+        source_face=face.face, source_face_index=face.index, region_id=region_id,
+        center=gp_Pnt(*metric["center"]), normal=gp_Vec(*metric["normal"]),
+        area=metric["area"], triangle_count=len(triangles), bounds=metric["bounds"],
+        representative_uv=tuple(metric["uv"]), boundary_segments=boundaries,
+        curvature_max=metric["kappa"], sampled_deviation=metric["deviation"],
+        sampled_normal_angle_deg=metric["angle"], size=metric["size"], depth=depth,
+        termination=termination, violations=list(metric["violations"] if violations is None else violations))
+
+
+def segment_curvature_adaptive(shape, config=None, cancelled=None, reference_normal=None,
+                               *, target_region_count=None, exact_count=False):
+    """Return patches and diagnostics; optional count control preserves the old API."""
+    started = time.perf_counter()
+    config = config or recommend_curvature_config(shape)
+    if isinstance(config, dict):
+        config = CurvatureConfig(**config)
+    config.validate()
+    if target_region_count is not None:
+        from curvature_count import segment_to_count
+        return segment_to_count(shape, config, target_region_count, exact_count,
+                                cancelled, reference_normal, started)
+    if exact_count:
+        raise ValueError("Exact count requires a target region count")
+    pending, contexts, source_area, triangle_count, linear_deflection, tolerance = (
+        _prepare_control_mesh(shape, config, cancelled, reference_normal))
     patches = []
     while pending:
         _check_cancel(cancelled)
@@ -380,16 +415,8 @@ def segment_curvature_adaptive(shape, config=None, cancelled=None, reference_nor
                     pending.extend((part, face, depth + 1) for part in reversed(children))
                     continue
                 termination = "unsplittable" if len(children) < 2 else "region_limit"
-        boundaries = [tuple(tuple(float(x) for x in p) for p in owners[0][1:])
-                      for owners in _edge_map(triangles, tolerance).values() if len(owners) == 1]
-        patches.append(AdaptivePatch(
-            source_face=face.face, source_face_index=face.index, region_id=len(patches),
-            center=gp_Pnt(*metric["center"]), normal=gp_Vec(*metric["normal"]),
-            area=metric["area"], triangle_count=len(triangles), bounds=metric["bounds"],
-            representative_uv=tuple(metric["uv"]), boundary_segments=boundaries,
-            curvature_max=metric["kappa"], sampled_deviation=metric["deviation"],
-            sampled_normal_angle_deg=metric["angle"], size=metric["size"], depth=depth,
-            termination=termination, violations=metric["violations"]))
+        patches.append(_make_patch(triangles, face, depth, metric, tolerance,
+                                   len(patches), termination))
     total_area = sum(patch.area for patch in patches)
     ratio = total_area / source_area
     if abs(ratio - 1) > 1e-6:

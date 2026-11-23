@@ -18,7 +18,7 @@ configure_runtime()
 from OCC.Core.BRepClass import BRepClass_FaceClassifier
 from OCC.Core.TopAbs import TopAbs_IN, TopAbs_ON
 from cad_io import load_cad_shape
-from curvature_segmentation import segment_curvature_adaptive
+from curvature_segmentation import segment_curvature_adaptive, recommend_curvature_config
 from geometry import calculate_face_normal
 from planning import solve_greedy_open_path, calculate_path_length
 from reachability_repair import build_viewpoint_records
@@ -27,10 +27,11 @@ from viewpoints import build_center_viewpoints, build_candidate_viewpoints
 from workstation_io import capture_workstation, load_workstation, save_workstation
 
 
-def validate(path, output):
+def validate(path, output, target_count=None, exact_count=False):
     started = time.perf_counter()
     shape = load_cad_shape(str(path))
-    patches, diagnostics = segment_curvature_adaptive(shape)
+    patches, diagnostics = segment_curvature_adaptive(
+        shape, target_region_count=target_count, exact_count=exact_count)
     invalid_centers = sum(BRepClass_FaceClassifier(p.source_face, p.center, 1e-6).State()
                           not in (TopAbs_IN, TopAbs_ON) for p in patches)
     invalid_normals = sum(abs(p.normal.Magnitude() - 1) > 1e-6 for p in patches)
@@ -42,6 +43,10 @@ def validate(path, output):
                      face_centers=centers, face_normals=normals)
     state.segmentation_parameters = dict(diagnostics["parameters"], strategy="curvature_adaptive")
     state.curvature_segmentation_parameters = {"target": -1, "values": diagnostics["parameters"]}
+    if target_count is not None:
+        state.curvature_segmentation_parameters.update(
+            mode="target_count", target_region_count=target_count, exact_count=exact_count,
+            values=asdict(recommend_curvature_config(shape)), auto_values=diagnostics["parameters"])
     state.center_view_points, state.center_view_points_with_pose = central[:2]
     state.view_points, state.view_points_with_pose = candidates[:2]
     state.viewpoint_records = build_viewpoint_records(candidates[1], len(patches), 6)
@@ -74,9 +79,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("models", nargs="+", type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--target-count", type=int)
+    parser.add_argument("--exact-count", action="store_true")
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    results = [validate(path, args.output_dir) for path in args.models]
+    results = [validate(path, args.output_dir, args.target_count, args.exact_count) for path in args.models]
     print(json.dumps(results, indent=2, ensure_ascii=False))
     return 0 if all(result["passed"] for result in results) else 1
 

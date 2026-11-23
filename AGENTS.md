@@ -7,6 +7,8 @@
 ## 主要入口
 
 - `main.py`：界面初始化与业务流程；`state.py`：应用状态和下游结果失效管理。
+- `ui_theme.py`：全局主题与命令区；数字输入框显式定义上下按钮和箭头样式，
+  箭头由 Qt 绘制并随 QApplication 缓存，避免原生按钮混绘及 SVG 插件差异。
 - `cad_io.py`：STEP / IGES 读取；`geometry.py`：几何工具、等参数线分割及分割策略入口。
 - `surface_segmentation.py`：XOY 网格裁剪、连通区域分组与 `SurfacePatch` 数据结构。
 - `curvature_segmentation.py`：独立的曲率自适应分割与 `AdaptivePatch`；`patch_geometry.py`：区域记录的下游几何适配。
@@ -48,6 +50,9 @@
   `docs/user/CAR_DOOR_SEGMENTATION_GUIDE.md`；相关测试为
   `tests/test_surface_segmentation.py`、`tests/test_segmentation_diagnostics.py`。
 - 曲率方法通过独立按钮与 `segment_curvature_adaptive` 调用，不加入旧方法的 `auto` 分派。
+  数量模式由 `curvature_count.py` 在固定控制网格上自动调参并作连通区域数量修正；
+  可选 `target_region_count` / `exact_count`，不传时仍是旧阈值模式。窗口默认目标 100、
+  普通模式约 ±5%，精确模式必须恰好 N；每个原始面独立连通部分至少保留一个区域。
   操作方式及参数见 `docs/user/CURVATURE_SEGMENTATION.md`；真实模型验证脚本为
   `scripts/validate_curvature_segmentation.py`，输出保存在 Git 忽略的 `diagnostics/curvature_adaptive/`。
 - 含 `AdaptivePatch` 的工作站使用格式版本 2；加载器兼容版本 1、2。原有结果继续写版本 1。
@@ -55,3 +60,6 @@
   `EraseAll` 只隐藏对象，不要在每次重绘时重新创建大量边界边。
 - 本机测试需按 `config/local_environment.ps1` 的已有环境加载 `runtime_environment.configure_runtime()`，
   再导入 OCC；直接使用 PATH 中的默认 Python 不等于项目运行环境。
+- 当前名义设备配置为 300 mm 基准距、310×350 mm 扫描区域、250 mm 景深；
+  景深对称分配和参考截面随距离成比例是建模假设。U/V 首次默认 3×3，
+  旧 U/V 窗口无预览；原 9×11 计算及结果留在历史记录，不覆盖已保存设置。

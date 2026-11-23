@@ -175,6 +175,47 @@ def decorate_action(QtGui, action, translation_key):
         action.setIcon(load_icon(QtGui, icon_name))
 
 
+def _spinbox_arrow_images(QtCore, QtGui, app, color):
+    """Rasterize small chevrons for QSS without relying on image plugins.
+
+    Retain the temporary directory with QApplication so stylesheet URLs stay
+    valid. Drawing at twice the logical size also keeps high-DPI arrows sharp.
+    """
+    directory = getattr(app, "_spinbox_arrow_directory", None)
+    if directory is None:
+        directory = QtCore.QTemporaryDir()
+        if not directory.isValid():
+            raise RuntimeError("Cannot create spinbox arrow image directory")
+        app._spinbox_arrow_directory = directory
+    paths = {}
+    for direction in ("up", "down"):
+        for disabled in (False, True):
+            ink = QtGui.QColor(color)
+            if disabled:
+                ink.setAlpha(85)
+            name = "{}_{}".format(direction, "disabled" if disabled else "normal")
+            path = Path(directory.path()) / (name + "_{:08x}.png".format(ink.rgba()))
+            if not path.is_file():
+                image = QtGui.QImage(20, 12, QtGui.QImage.Format_ARGB32_Premultiplied)
+                image.fill(QtCore.Qt.transparent)
+                painter = QtGui.QPainter(image)
+                try:
+                    painter.setRenderHint(QtGui.QPainter.Antialiasing)
+                    pen = QtGui.QPen(ink, 2)
+                    pen.setCapStyle(QtCore.Qt.RoundCap)
+                    pen.setJoinStyle(QtCore.Qt.RoundJoin)
+                    painter.setPen(pen)
+                    points = ((2, 10), (10, 2), (18, 10)) if direction == "up" else (
+                        (2, 2), (10, 10), (18, 2))
+                    painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in points]))
+                finally:
+                    painter.end()
+                if not image.save(str(path)):
+                    raise RuntimeError("Cannot save spinbox arrow image")
+            paths[name] = path.as_posix()
+    return paths
+
+
 def apply_application_theme(QtCore, QtGui, QtWidgets, window):
     app = QtWidgets.QApplication.instance()
     if app is None:
@@ -205,6 +246,15 @@ def apply_application_theme(QtCore, QtGui, QtWidgets, window):
         QGroupBox { color: #263238; border: 1px solid #D4DCE3; border-radius: 5px; margin-top: 8px; padding: 6px; font-weight: 600; }
         QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; }
         QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background: #FFFFFF; color: #263238; border: 1px solid #AEBCC7; border-radius: 4px; padding: 4px; selection-background-color: #9ACCE8; }
+        QSpinBox, QDoubleSpinBox { padding-right: 26px; }
+        QSpinBox::up-button, QDoubleSpinBox::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 23px; margin: 1px 1px 0 0; border: 0; border-left: 1px solid #D4DCE3; border-bottom: 1px solid #D4DCE3; border-top-right-radius: 3px; background: #F3F5F7; }
+        QSpinBox::down-button, QDoubleSpinBox::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 23px; margin: 0 1px 1px 0; border: 0; border-left: 1px solid #D4DCE3; border-bottom-right-radius: 3px; background: #F3F5F7; }
+        QSpinBox::up-button:hover, QSpinBox::down-button:hover, QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover { background: #E7F2F9; }
+        QSpinBox::up-button:pressed, QSpinBox::down-button:pressed, QDoubleSpinBox::up-button:pressed, QDoubleSpinBox::down-button:pressed { background: #D3E9F6; }
+        QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url("SPIN_UP_NORMAL"); width: 10px; height: 6px; }
+        QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url("SPIN_DOWN_NORMAL"); width: 10px; height: 6px; }
+        QSpinBox::up-arrow:disabled, QSpinBox::up-arrow:off, QDoubleSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:off { image: url("SPIN_UP_DISABLED"); }
+        QSpinBox::down-arrow:disabled, QSpinBox::down-arrow:off, QDoubleSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:off { image: url("SPIN_DOWN_DISABLED"); }
         QPushButton { background: #E7F2F9; color: #263238; border: 1px solid #8BBEDC; border-radius: 4px; padding: 5px 12px; }
         QPushButton:hover { background: #D3E9F6; }
         QStatusBar { background: #E8EDF1; color: #263238; border-top: 1px solid #D4DCE3; }
@@ -235,6 +285,11 @@ def apply_application_theme(QtCore, QtGui, QtWidgets, window):
         chosen = str(settings.value(key, ""))
         if QtGui.QColor(chosen).isValid():
             stylesheet = stylesheet.replace(old, chosen)
+    text_color = str(settings.value("textColor", ""))
+    if not QtGui.QColor(text_color).isValid():
+        text_color = palettes.get(scheme, {}).get("#263238", "#263238")
+    for name, path in _spinbox_arrow_images(QtCore, QtGui, app, text_color).items():
+        stylesheet = stylesheet.replace("SPIN_" + name.upper(), path)
     app.setStyleSheet(stylesheet)
     from ui_panels import apply_panel_scheme
     apply_panel_scheme(scheme,

@@ -39,63 +39,38 @@
 - `main.py`：UI 调用、中心点和诊断信息。
 - `scripts/validate_car_door_segmentation.py`：真实 STEP 无界面回归。
 
-## 4. 扫描仪覆盖范围如何换算成 U/V
+## 4. 当前设备配置与默认 U/V
 
-已知最佳扫描距离处：
+当前采用用户确认的 MetraSCAN 配置：参考工作距离 300 mm，扫描区域 310 x 350 mm，
+景深 250 mm。设备规格来源：
+[Creaform 官方规格](https://www.creaform3d.com/products/portable-3d-scanners/optical-3d-scanner-metrascan/technical-specifications?sc_lang=en)。
 
-- 理论扫描范围：130 x 120 mm；
-- 激光网格：30 x 17 mm；
-- 两个方向至少保留半网格裕量：15 mm 和 8.5 mm。
+以 300 mm 处的 310 x 350 mm 为参考截面、景深对称分布以及截面宽高与距离成正比，
+均为本项目采用的建模假设：近端 175 mm，远端 425 mm；W(z)=310z/300，H(z)=350z/300。
+配置记录在 `config.py`，本次未增加三维视野显示。
 
-若 30 mm 对应 130 mm 方向，则安全单次区域约为：
-
-```text
-130 - 2 x 15  = 100 mm
-120 - 2 x 8.5 = 103 mm
-```
-
-若两个方向对应关系相反，则约为：
+车门 XOY 范围约 837 x 970 mm，暂按 X 对应 310、Y 对应 350 mm，不额外引入裕量：
 
 ```text
-130 - 2 x 8.5 = 113 mm
-120 - 2 x 15  =  90 mm
+U = ceil(837 / 310) = 3
+V = ceil(970 / 350) = 3
+单元约为 279 x 323.3 mm
 ```
 
-原对话文字没有明确方向对应关系，因此当前采用同时兼容两种情况的保守限制：
+因此首次默认改为 **U=3，V=3**。窗口只保留 U/V 和确认、取消按钮。
+已保存的 U/V 继续恢复；默认值不根据每个导入模型动态重算。
+实际连通区域数量不一定等于 U*V。等参数方法中的 U/V 是参数域分段数，不能保证相同物理尺寸。
+2026-11-14 对同一原车门模型验证：3×3 得到 9 个非空网格、10 个连通区域，
+分区／源网格面积比 0.999999894247，无无效中心点或法向；记录入口见下方复现命令。
 
-```text
-单个面片 X 尺寸 <= 100 mm
-单个面片 Y 尺寸 <=  90 mm
-```
+## 5. 距离参数与历史设置
 
-车门 XOY 范围约为 837 x 970 mm，所以：
-
-```text
-U >= ceil(837 / 100) = 9
-V >= ceil(970 /  90) = 11
-```
-
-推荐输入：**U=9，V=11**。
-
-此时理论网格尺寸约为：
-
-```text
-837 / 9  = 93.0 mm
-970 / 11 = 88.2 mm
-```
-
-它满足保守的 100 x 90 mm 限制。真实模型回归得到 90 个非空网格、92 个连通
-面片；两个额外面片来自孔洞造成的连通区域分离。
-
-`U=9，V=10` 会得到约 93 x 97 mm 网格，只在 100 x 103 mm 的方向对应关系明确
-成立时适用，因此作为较少路径点的宽松方案，不作为当前默认值。
-
-## 5. 最佳距离与分割尺寸是两个不同参数
-
-扫描范围说明只能证明“在最佳距离处，一次可覆盖多大区域”，不能给出最佳距离的
-数值。当前软件的中心视点距离为 `config.py` 中的 300 mm；本次没有修改它。300 mm
-仍需与扫描仪说明书、实际标定和扫描质量试验核对，不能由 130 x 120 mm 覆盖范围
-反推。
+中心视点距离继续取 `VIEWPOINT_DISTANCE=300 mm`，其数值现有设备规格依据。
+旧设置 9 x 11 来自 2026-08-08 的另一份扫描范围说明：130 x 120 mm、激光网格 30 x 17 mm，
+结合半网格裕量得到保守单元 100 x 90 mm，再由车门尺寸向上取整得到 9 x 11。
+该设置当时得到 90 个非空网格、92 个连通面片，面积比约 0.999999894。
+这些是历史实验结果，不用于描述新版 3 x 3 的实际结果。原始记录保留在
+`docs/history/CAR_DOOR0808_WORKLOG.md` 和 `diagnostics/cardoor0808/scanner_grid_study/`。
 
 ## 6. 使用和复现
 
@@ -103,7 +78,7 @@ V >= ceil(970 /  90) = 11
 
 1. 导入 `真实组件最终版.step`。
 2. 选择 `Segment Faces`。
-3. 使用默认的 U=9、V=11。
+3. 使用默认的 U=3、V=3。
 4. 允许软件显示 `Input Geometry Warning`；这是原 STEP 的 BRep 质量警告，不是
    分割失败。
 5. 继续执行 `Compute Centers` 和 `Generate Viewpoints`。
@@ -113,11 +88,11 @@ V >= ceil(970 /  90) = 11
 ```powershell
 conda run -n '<包含 PythonOCC 的环境名称>' python `
   scripts\validate_car_door_segmentation.py `
-  '<真实组件最终版.step的路径>' --u 9 --v 11 --summary-only `
-  --json-output diagnostics\cardoor0808\scanner_grid_study\mesh_grid_u9_v11.json
+  '<真实组件最终版.step的路径>' --u 3 --v 3 --summary-only `
+  --json-output diagnostics\cardoor0808\scanner_grid_study\mesh_grid_u3_v3.json
 ```
 
-预期结果：92 个面片、分区/源网格面积比约 0.999999894、无无效中心点或无效法向。
+区域数量以实际输出为准；检查分区/源网格面积比、中心点和法向。新版实测入口见 diagnostics/cardoor0808/scanner_grid_study/mesh_grid_u3_v3.json。
 
 ## 7. 文件组织和验证边界
 
