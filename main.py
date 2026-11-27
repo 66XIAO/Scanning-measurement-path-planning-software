@@ -2583,10 +2583,13 @@ def run():
     # Users can access it later via Help -> show_usage_instructions.
     print(USAGE_TEXT_INLINE)
 
+    ui_settings = QtCore.QSettings(
+        QtCore.QSettings.IniFormat, QtCore.QSettings.UserScope,
+        "ScanningPathPlanner", "UI")
     apply_application_theme(QtCore, QtGui, QtWidgets, get_main_window())
     if get_main_window() is not None:
         get_main_window().setDockNestingEnabled(True)
-    configure_viewer(display)
+    configure_viewer(display, ui_settings)
 
     # Menu IDs are stable; visible labels are read from the active JSON catalog.
     _add_translated_menu("File", "menu.file")

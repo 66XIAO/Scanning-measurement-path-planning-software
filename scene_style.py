@@ -1,5 +1,6 @@
 """Colors shared by immediate OCC drawing and full scene redraws."""
 from OCC.Display.OCCViewer import rgb_color
+from viewport_background import apply_viewport_background, read_viewport_background
 
 MODEL = rgb_color(0.78, 0.81, 0.83)
 PATCHES = (
@@ -15,18 +16,11 @@ SENSOR = rgb_color(0.13, 0.62, 0.65)
 ERROR = rgb_color(0.79, 0.28, 0.26)
 
 
-def configure_viewer(display):
+def configure_viewer(display, settings=None):
     """Use a neutral viewport when supported by the installed pythonOCC."""
-    try:
-        from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
-        top = Quantity_Color(0.91, 0.93, 0.94, Quantity_TOC_RGB)
-        bottom = Quantity_Color(0.76, 0.80, 0.83, Quantity_TOC_RGB)
-        display.View.SetBgGradientColors(top, bottom, 2, True)
-    except (AttributeError, TypeError):
-        try:
-            display.View.SetBackgroundColor(top)
-        except (AttributeError, TypeError, UnboundLocalError):
-            pass
+    scheme = str(settings.value("colorScheme", "light")) if settings is not None else "light"
+    apply_viewport_background(
+        display, read_viewport_background(settings), color_scheme=scheme, redraw=False)
     try:
         from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
         hover = display.Context.HighlightStyle()
