@@ -230,6 +230,45 @@ class ViewportBackgroundDialogTests(unittest.TestCase):
                 self.assertEqual(persisted["gradient_direction"], "diagonal")
                 self.assertEqual(settings.value("colorScheme"), "light")
 
+    def test_invalid_viewport_color_restores_saved_background_and_interface_theme(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = self.core.QSettings(
+                str(Path(directory) / "ui.ini"), self.core.QSettings.IniFormat)
+            settings.setValue("colorScheme", "light")
+            original = write_viewport_background(settings, {
+                "preset": "custom_solid", "solid_color": "#123456",
+            })
+            display = mock.MagicMock()
+
+            def accept_invalid_gradient(dialog):
+                interface = dialog.findChild(self.widgets.QComboBox, "InterfaceColorPreset")
+                interface.setCurrentIndex(interface.findData("dark"))
+                preset = dialog.findChild(self.widgets.QComboBox, "ViewportBgPreset")
+                preset.setCurrentIndex(preset.findData("custom_gradient"))
+                top = dialog.findChild(self.widgets.QLineEdit, "ViewportBgTopColor")
+                top.setText("invalid")
+                self.assertEqual(settings.value("colorScheme"), "dark")
+                self.assertTrue(display.View.SetBgGradientColors.called)
+                return self.widgets.QDialog.Accepted
+
+            dialog_class = self.widgets.QDialog
+            exec_name = "exec" if hasattr(dialog_class, "exec") else "exec_"
+            with mock.patch.object(self.core, "QSettings", return_value=settings), \
+                    mock.patch.object(dialog_class, exec_name, accept_invalid_gradient), \
+                    mock.patch("viewport_background.apply_viewport_background",
+                               wraps=apply_viewport_background) as render_background:
+                workspace = WorkspaceUI(
+                    self.core, self.gui, self.widgets, self.window, display, {})
+                apply_application_theme(self.core, self.gui, self.widgets, self.window)
+                original_palette = self.app.palette().window().color()
+                with self.assertRaises(ValueError):
+                    workspace.configure_colors()
+
+                self.assertEqual(settings.value("colorScheme"), "light")
+                self.assertEqual(self.app.palette().window().color(), original_palette)
+                self.assertEqual(read_viewport_background(settings), original)
+                render_background.assert_called_with(display, original, color_scheme="light")
+
     def test_export_import_and_reset_preserve_viewport_background(self):
         with tempfile.TemporaryDirectory() as directory:
             ini_path = Path(directory) / "ui.ini"
