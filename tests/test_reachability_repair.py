@@ -4,7 +4,7 @@ from reachability_repair import (
     build_ordered_path_records,
     repair_unreachable_points,
 )
-from state import ViewpointRecord
+from state import MANUAL_VIEWPOINT, ViewpointRecord
 
 
 class Point:
@@ -106,6 +106,21 @@ class ReachabilityRepairTests(unittest.TestCase):
         self.assertEqual(result.updated_optimal_viewpoints[0].X(), 11.0)
         self.assertEqual(result.updated_optimal_viewpoints_with_pose[0][0].X(), 11.0)
         self.assertEqual(result.final_report["unreachable_count"], 0)
+
+    def test_unreachable_manual_point_is_reported_without_replacement(self):
+        point = Point(30.0)
+        records = [ViewpointRecord(point=point, pose=Q, face_index=0, kind=MANUAL_VIEWPOINT)]
+        poses = [(point, Q)]
+        order = [0]
+        source = build_ordered_path_records(order, poses, records)
+        result = repair_unreachable_points(
+            source_records=source, pose_metadata={"extrinsic_validated": True},
+            optimal_path=order, optimal_viewpoints=[point], optimal_viewpoints_with_pose=poses,
+            optimal_viewpoint_records=records, candidate_records=self._candidate_records(1, 2),
+            evaluate_fn=self._evaluate, face_count=1, candidates_per_face=2)
+        self.assertEqual(result.replacements, [])
+        self.assertEqual(result.unrepaired_indices, [1])
+        self.assertEqual(result.final_source_records, source)
 
     def test_repair_uses_face_provenance_not_optimal_index(self):
         face_count = 5

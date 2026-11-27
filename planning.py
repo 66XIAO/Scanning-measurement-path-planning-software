@@ -63,7 +63,7 @@ def solve_greedy_open_path(points):
     return path, dist_matrix
 
 
-def run_abc_solver(points, config=None):
+def run_abc_solver(points, config=None, cancel_event=None):
     import ABC
 
     cfg = config or DEFAULT_ABC_CONFIG
@@ -84,7 +84,7 @@ def run_abc_solver(points, config=None):
         PLOT_HISTORY=cfg.plot_history,
     )
 
-    abc = ABC.ABC_TSP3D(conf)
+    abc = ABC.ABC_TSP3D(conf, cancel_event=cancel_event)
     return abc.run()
 
 
@@ -230,13 +230,15 @@ def _mscga_adaptive_mutation(ind, rate, gen, max_gen):
 
 # -- 2-opt local search ----------------------------------------------------
 
-def _mscga_two_opt(path, dist_matrix):
+def _mscga_two_opt(path, dist_matrix, cancel_event=None):
     n = len(path)
     best = path[:]
     improved = True
     while improved:
         improved = False
         for i in range(1, n - 2):
+            if cancel_event is not None and cancel_event.is_set():
+                return best
             for j in range(i + 2, n):
                 old_d = dist_matrix[best[i - 1], best[i]] + dist_matrix[best[j - 1], best[j]]
                 new_d = dist_matrix[best[i - 1], best[j - 1]] + dist_matrix[best[i], best[j]]
@@ -251,7 +253,7 @@ def _mscga_two_opt(path, dist_matrix):
 
 # -- Main entry point -------------------------------------------------------
 
-def run_mscga_solver(points, config=None, closed_tour=False):
+def run_mscga_solver(points, config=None, closed_tour=False, cancel_event=None):
     """Run the MSCGA solver on a list of gp_Pnt points.
 
     Parameters
@@ -268,7 +270,7 @@ def run_mscga_solver(points, config=None, closed_tour=False):
     """
     cfg = config or DEFAULT_MSCGA_CONFIG
 
-    coords = np.array([[p.X(), p.Y(), p.Z()] for p in points])
+    coords = points if isinstance(points, np.ndarray) else np.array([[p.X(), p.Y(), p.Z()] for p in points])
     dist_matrix = _mscga_create_distance_matrix(coords)
     n = len(coords)
 
@@ -291,6 +293,8 @@ def run_mscga_solver(points, config=None, closed_tour=False):
     best_dist_history = []
 
     for gen in range(generations):
+        if cancel_event is not None and cancel_event.is_set():
+            return None
         fitness_list = [_mscga_fitness(p, dist_matrix, closed_tour) for p in population]
         distances = [_mscga_path_total(p, dist_matrix, closed_tour) for p in population]
 
@@ -369,7 +373,7 @@ def run_mscga_solver(points, config=None, closed_tour=False):
             break
 
     # Final 2-opt polish
-    best_path = _mscga_two_opt(best_path, dist_matrix)
+    best_path = _mscga_two_opt(best_path, dist_matrix, cancel_event=cancel_event)
     best_distance = _mscga_path_total(best_path, dist_matrix, closed_tour)
 
     return {

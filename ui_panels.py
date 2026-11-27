@@ -262,7 +262,7 @@ _operation_buttons = {}
 
 
 def create_workflow_panel():
-    """Create (or show) the left-side workflow panel."""
+    """Create or show the optional workflow summary."""
     global _workflow_dock, _workflow_status_label, _workflow_cards
 
     if _workflow_dock is not None:
@@ -277,8 +277,7 @@ def create_workflow_panel():
 
     _workflow_dock = QtWidgets.QDockWidget(tr("dock.workflow.title"), main_window)
     _workflow_dock.setObjectName("WorkflowStatusDock")
-    _workflow_dock.setAllowedAreas(
-        QtCore.Qt.LeftDockWidgetArea | QtCore.Qt.RightDockWidgetArea)
+    _workflow_dock.setAllowedAreas(QtCore.Qt.AllDockWidgetAreas)
 
     panel = QtWidgets.QWidget()
     layout = QtWidgets.QVBoxLayout(panel)
@@ -310,8 +309,7 @@ def create_workflow_panel():
     scroll.setWidget(panel)
     _workflow_dock.setWidget(scroll)
     _workflow_dock.setMinimumWidth(210)
-    main_window.addDockWidget(QtCore.Qt.LeftDockWidgetArea, _workflow_dock)
-    main_window.resizeDocks([_workflow_dock], [240], QtCore.Qt.Horizontal)
+    main_window.addDockWidget(QtCore.Qt.BottomDockWidgetArea, _workflow_dock)
     update_workflow_status(tr("common.ready"))
 
 
@@ -436,102 +434,13 @@ def _clear_operation_display():
 
 
 # ---------------------------------------------------------------------------
-# Layer panel
+# Panel translation
 # ---------------------------------------------------------------------------
-
-_layer_dock = None
-_layer_checkboxes = {}
-_layer_groups = []
-
-
-def create_layer_panel(toggle_callbacks):
-    """Create a checkbox-based layer panel.
-
-    Parameters
-    ----------
-    toggle_callbacks : dict mapping layer key -> callable
-        Each callable is invoked when the corresponding checkbox is clicked.
-    """
-    global _layer_dock, _layer_checkboxes, _layer_groups
-
-    if _layer_dock is not None:
-        _layer_dock.show()
-        _layer_dock.raise_()
-        return
-
-    QtCore, QtWidgets = _get_qt()
-    main_window = get_main_window()
-    if not main_window or not hasattr(main_window, "addDockWidget"):
-        return
-
-    _layer_dock = QtWidgets.QDockWidget(tr("dock.layers.title"), main_window)
-    _layer_dock.setObjectName("LayerControlDock")
-    _layer_dock.setAllowedAreas(
-        QtCore.Qt.LeftDockWidgetArea | QtCore.Qt.RightDockWidgetArea)
-
-    panel = QtWidgets.QWidget()
-    layout = QtWidgets.QVBoxLayout(panel)
-    layout.setContentsMargins(8, 8, 8, 8)
-    layout.setSpacing(6)
-
-    _layer_checkboxes = {}
-    _layer_groups = []
-    groups = (
-        ("layer.group.model", (("model", "#BEC9D0"),)),
-        ("layer.group.aux", (("workpiece_coordinate_system", "#607D8B"), ("face_centers", "#EBA13B"), ("normal_lines", "#2878B8"), ("all_viewpoints", "#367ABD"))),
-        ("layer.group.result", (("optimal_viewpoints", "#33A36B"), ("planned_path", "#8F52AB"), ("sensor_volumes", "#219EA6"), ("obb_boxes", "#367ABD"))),
-    )
-    for group_key, entries in groups:
-        box = QtWidgets.QGroupBox(tr(group_key))
-        _layer_groups.append((box, group_key))
-        column = QtWidgets.QVBoxLayout(box)
-        for key, color in entries:
-            line = QtWidgets.QWidget()
-            row = QtWidgets.QHBoxLayout(line)
-            row.setContentsMargins(0, 0, 0, 0)
-            swatch = QtWidgets.QLabel()
-            swatch.setFixedSize(12, 12)
-            swatch.setStyleSheet("background: " + color + "; border-radius: 6px;")
-            row.addWidget(swatch)
-            cb = QtWidgets.QCheckBox(tr("layer.short." + key))
-            cb.setToolTip(tr("layer." + key))
-            cb.setChecked(True)
-            callback = toggle_callbacks.get(key)
-            if callback:
-                cb.clicked.connect(callback)
-            _layer_checkboxes[key] = cb
-            row.addWidget(cb, 1)
-            column.addWidget(line)
-        layout.addWidget(box)
-
-    layout.addStretch(1)
-    scroll = QtWidgets.QScrollArea()
-    scroll.setWidgetResizable(True)
-    scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
-    scroll.setWidget(panel)
-    _layer_dock.setWidget(scroll)
-    _layer_dock.setMinimumWidth(210)
-    main_window.addDockWidget(QtCore.Qt.RightDockWidgetArea, _layer_dock)
-    main_window.resizeDocks([_layer_dock], [260], QtCore.Qt.Horizontal)
-
-
-def sync_layer_panel(vis_flags):
-    """Synchronise checkbox states with *vis_flags* (dict of key->bool)."""
-    for key, value in vis_flags.items():
-        cb = _layer_checkboxes.get(key)
-        if cb is None:
-            continue
-        prev = cb.blockSignals(True)
-        cb.setChecked(value)
-        cb.blockSignals(prev)
-
 
 def retranslate_panels(state=None):
     """Retranslate persistent docks without recreating widgets or state."""
     if _workflow_dock is not None:
         _workflow_dock.setWindowTitle(tr("dock.workflow.title"))
-    if _layer_dock is not None:
-        _layer_dock.setWindowTitle(tr("dock.layers.title"))
     if _operation_dock is not None:
         _operation_dock.setWindowTitle(tr("dock.operation_history.title"))
     if _operation_filter is not None:
@@ -541,11 +450,6 @@ def retranslate_panels(state=None):
                                          tr("operation.result"), tr("operation.detail")])
     for key, button in _operation_buttons.items():
         button.setText(tr(key))
-    for key, checkbox in _layer_checkboxes.items():
-        checkbox.setText(tr("layer.short." + key))
-        checkbox.setToolTip(tr("layer." + key))
-    for box, key in _layer_groups:
-        box.setTitle(tr(key))
     for key, card in _workflow_cards.items():
         card.setText(tr("workflow.card." + key))
     if state is not None:

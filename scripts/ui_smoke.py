@@ -17,6 +17,7 @@ from runtime_environment import configure_runtime
 configure_runtime()
 import main
 from ui_theme import ACTION_ICONS, load_icon, set_ribbon_size
+from ui_workspace import DOCK_LAYOUT_VERSION
 
 
 def main_smoke():
@@ -72,21 +73,31 @@ def main_smoke():
     main._workspace_ui.default_layout()
     app.processEvents()
     assert primary_toolbar.isVisible(), "Default layout hid the main Ribbon"
-    assert window.findChild(main.QtWidgets.QDockWidget, "WorkflowStatusDock").isVisible()
-    assert window.findChild(main.QtWidgets.QDockWidget, "LayerControlDock").isVisible()
+    scene = main._scene_tree
+    workflow = window.findChild(main.QtWidgets.QDockWidget, "WorkflowStatusDock")
+    assert scene.dock.isVisible() and not workflow.isVisible()
+    assert not scene.editor.dock.isVisible()
     # Simulate a legacy UI.ini state whose serialized toolbar visibility is off.
+    old_layers = main.QtWidgets.QDockWidget("Legacy layers", window)
+    old_layers.setObjectName("LayerControlDock")
+    window.addDockWidget(main.QtCore.Qt.RightDockWidgetArea, old_layers)
+    window.addDockWidget(main.QtCore.Qt.LeftDockWidgetArea, workflow)
+    workflow.show()
     primary_toolbar.hide()
     hidden_layout = window.saveState()
+    window.removeDockWidget(old_layers)
+    old_layers.deleteLater()
     primary_toolbar.show()
     main._workspace_ui.settings.setValue("dockState", hidden_layout)
     main._workspace_ui.remember_default_layout()
     app.processEvents()
     assert primary_toolbar.isVisible(), "Restoring a saved layout hid the main Ribbon"
+    assert scene.dock.isVisible() and not workflow.isVisible()
     # Closing with a hidden toolbar must not persist the unusable state.
     primary_toolbar.hide()
     main._workspace_ui.save_layout()
     assert primary_toolbar.isVisible()
-    window.restoreState(main._workspace_ui.settings.value("dockState"))
+    assert window.restoreState(main._workspace_ui.settings.value("dockState"), DOCK_LAYOUT_VERSION)
     app.processEvents()
     assert primary_toolbar.isVisible()
     # Named layouts created by older versions need the same recovery guard.
@@ -103,7 +114,7 @@ def main_smoke():
                    main.QtCore.Qt.ControlModifier | main.QtCore.Qt.ShiftModifier)
     app.processEvents()
     assert primary_toolbar.isVisible(), "Recovery shortcut did not restore the Ribbon"
-    assert window.findChild(main.QtWidgets.QDockWidget, "WorkflowStatusDock").isVisible()
+    assert scene.dock.isVisible()
     ribbon = window.findChild(main.QtWidgets.QTabWidget, "CommandRibbon")
     collapse = ribbon.findChild(main.QtWidgets.QToolButton, "RibbonCollapse")
     collapse.click()
@@ -116,12 +127,12 @@ def main_smoke():
     main._workspace_ui.default_layout()
     app.processEvents()
     assert not workflow.isFloating()
-    assert window.dockWidgetArea(workflow) == main.QtCore.Qt.LeftDockWidgetArea
+    assert window.dockWidgetArea(workflow) == main.QtCore.Qt.BottomDockWidgetArea
     main._workspace_ui.settings.setValue("dockState", b"invalid-dock-state")
     main._workspace_ui.remember_default_layout()
     app.processEvents()
-    assert primary_toolbar.isVisible() and workflow.isVisible()
-    assert window.findChild(main.QtWidgets.QDockWidget, "LayerControlDock").isVisible()
+    assert primary_toolbar.isVisible() and not workflow.isVisible()
+    assert scene.dock.isVisible()
     main.import_model_from_path(str(model))
     wait_for_tasks()
     assert main.state.current_shape is not None
@@ -314,7 +325,7 @@ def main_smoke():
     main.get_user_segment_params = lambda **kwargs: (u, v)
     background_task_runner = main.run_background_task
     main.run_background_task = (
-        lambda title, message, fn, on_success, on_error=None: on_success(fn()))
+        lambda title, message, fn, on_success, on_error=None, **kwargs: on_success(fn()))
     main.segment_faces()
     assert main.state.current_faces and main.state.selected_face is None
     print("Smoke segmentation: {} patches".format(len(main.state.current_faces)))
@@ -369,8 +380,8 @@ def main_smoke():
                          maximum_evaluation=120, show_progress=False,
                          vis_save_dir=str(output / "abc_plots"))
     with mock.patch.object(main, "DEFAULT_ABC_CONFIG", abc_config), \
-            mock.patch.object(main, "run_abc_solver", side_effect=lambda points: (
-                importlib.import_module("planning").run_abc_solver(points, abc_config))), \
+            mock.patch.object(main, "run_abc_solver", side_effect=lambda points, **kwargs: (
+                importlib.import_module("planning").run_abc_solver(points, abc_config, **kwargs))), \
             mock.patch.object(main, "run_background_task", background_task_runner):
         main.solve_with_abc_algorithm()
         wait_for_tasks()
@@ -383,6 +394,112 @@ def main_smoke():
     main.display.Repaint()
     app.processEvents()
     main.display.View.Dump(str(output / "viewport_abc.png"))
+    editor = scene.editor
+    edited_index = main.state.optimal_path[0]
+    tree_item = scene.points[edited_index]
+    camera_before = main._capture_view_state()
+    scene.search.setText("P001")
+    assert not tree_item.isHidden()
+    assert sum(not item.isHidden() for item in scene.points.values()) == 1
+    scene.search.clear()
+    scene.tree.setCurrentItem(tree_item)
+    assert main._point_overlay.objects
+    assert main._capture_view_state() == camera_before
+    other = main.state.optimal_path[1]
+    other_rect = scene.tree.visualItemRect(scene.points[other])
+    eye_x = scene.tree.header().sectionViewportPosition(1) + 14
+    eye = main.QtCore.QPoint(eye_x, other_rect.center().y())
+    QTest.mouseClick(scene.tree.viewport(), main.QtCore.Qt.LeftButton, pos=eye)
+    assert other in main.state.hidden_path_points and scene.selected == edited_index
+    scene.visible_filter.click()
+    assert scene.points[other].isHidden()
+    scene.visible_filter.click()
+    QTest.mouseClick(scene.tree.viewport(), main.QtCore.Qt.LeftButton, pos=eye)
+    assert other not in main.state.hidden_path_points and scene.selected == edited_index
+    assert main._capture_view_state() == camera_before
+    scene._inspect(tree_item)
+    app.processEvents()
+    assert editor.dock.isVisible() and not editor.dock.isFloating()
+    _, original_pose = main.state.optimal_viewpoints_with_pose[edited_index]
+    previous_point = main.state.optimal_viewpoints[edited_index]
+    editor.fields[0].stepUp()
+    assert editor.draft() is not None, (editor.message.text(), editor.baseline)
+    deadline = time.monotonic() + 2
+    while editor.timer.isActive() and time.monotonic() < deadline:
+        QTest.qWait(20)
+    assert len(main._point_overlay.objects) == 3, (
+        len(main._point_overlay.objects), editor.draft(), editor.dock.isVisible())
+    assert main.state.optimal_viewpoints[edited_index] is previous_point
+    editor.reset_button.click()
+    assert not editor.dirty() and len(main._point_overlay.objects) == 1
+    editor.fields[0].stepUp()
+
+    def draft_choice(role):
+        def choose():
+            box = app.activeModalWidget()
+            for button in box.buttons():
+                if box.buttonRole(button) == role:
+                    button.click()
+                    return
+        main.QtCore.QTimer.singleShot(0, choose)
+
+    draft_choice(main.QtWidgets.QMessageBox.RejectRole)
+    scene.tree.setCurrentItem(scene.points[other])
+    assert scene.selected == edited_index and scene.tree.currentItem() is tree_item
+    assert editor.dirty()
+    draft_choice(main.QtWidgets.QMessageBox.DestructiveRole)
+    assert editor.dock.close() and not editor.dirty()
+    assert main.state.optimal_viewpoints[edited_index] is previous_point
+    scene._inspect(tree_item)
+    editor.fields[0].stepUp()
+    editor.apply_button.click()
+    assert not editor.dirty(), editor.message.text()
+    edited_position = main.state.optimal_viewpoints[edited_index].X()
+    assert abs(edited_position - previous_point.X() - 0.1) < 0.001
+    assert main.state.optimal_viewpoints_with_pose[edited_index][1] == original_pose
+    assert main.state.optimal_viewpoint_records[edited_index].kind == "manual"
+    scene._inspect(tree_item, floating=True)
+    assert editor.dock.isFloating()
+    scene._inspect(tree_item)
+    assert not editor.dock.isFloating()
+    main._set_path_point_visibility(edited_index, False)
+    assert not main._point_overlay.objects and main.state.optimal_path_objects
+    main.toggle_optimal_viewpoints()
+    assert not main.state.show_optimal_viewpoints
+    main.toggle_optimal_viewpoints()
+    assert edited_index in main.state.hidden_path_points
+    main._set_path_point_visibility(edited_index, True)
+    workflow.hide()
+    main.toggle_all_viewpoints()
+    main.toggle_normal_lines()
+    main.toggle_face_centers()
+    set_ribbon_size("standard")
+    ribbon.setCurrentIndex(1)
+    window.resize(1366, 768)
+    app.processEvents()
+    for field in editor.fields:
+        line = field.lineEdit()
+        assert line.width() >= line.fontMetrics().horizontalAdvance(field.text()) + 4, (
+            line.width(), field.text())
+
+    def capture_scene(name):
+        frame = window.grab()
+        viewport = output / (name + "_viewport.png")
+        assert main.display.View.Dump(str(viewport))
+        painter = main.QtGui.QPainter(frame)
+        try:
+            painter.drawPixmap(main.QtCore.QRect(canvas.mapTo(window, main.QtCore.QPoint()), canvas.size()),
+                               main.QtGui.QPixmap(str(viewport)))
+        finally:
+            painter.end()
+        assert frame.save(str(output / (name + ".png")))
+
+    main.switch_to_chinese()
+    assert scene.dock.windowTitle() == "场景树"
+    capture_scene("scene_tree_pose_zh")
+    main.switch_to_english()
+    capture_scene("scene_tree_pose_en")
+    main._set_path_point_visibility(edited_index, False)
     saved_abc_path = list(main.state.optimal_path)
     saved_abc_length = main.state.last_path_length
     print("ABC GUI worker: {} points, length {:.6f} mm".format(
@@ -402,6 +519,34 @@ def main_smoke():
     assert main.state.last_path_algorithm == "abc"
     assert main.state.optimal_path == saved_abc_path
     assert np.isclose(main.state.last_path_length, saved_abc_length)
+    assert main.state.hidden_path_points == {edited_index}
+    assert main.state.optimal_viewpoints[edited_index].X() == edited_position
+    assert main.state.optimal_viewpoint_records[edited_index].kind == "manual"
+    with mock.patch.object(main, "solve_greedy_open_path", side_effect=ValueError("test failure")):
+        main.solve_with_greedy_algorithm()
+    assert errors.pop().endswith("test failure")
+    assert main.state.optimal_path == saved_abc_path
+    assert main.state.last_path_algorithm == "abc"
+
+    def cancel_replan(title, message, work, success, failure, cancel_event):
+        cancel_event.set()
+        success(None)
+
+    with mock.patch.object(main, "run_background_task", side_effect=cancel_replan):
+        main.solve_with_abc_algorithm()
+    assert main.state.optimal_path == saved_abc_path
+    scene.tree.setCurrentItem(scene.points[edited_index])
+    main.solve_with_greedy_algorithm()
+    assert main.state.optimal_viewpoints[edited_index].X() == edited_position
+    assert main.state.hidden_path_points == {edited_index}
+    assert scene.selected == edited_index and scene.tree.currentItem() is scene.points[edited_index]
+    from export_utils import write_path_pose_csv
+    import csv
+    export_path = output / "edited-path.csv"
+    write_path_pose_csv(export_path, main.state.optimal_viewpoints_with_pose, main.state.optimal_path)
+    with export_path.open(newline="") as handle:
+        rows = list(csv.reader(handle))
+    assert float(rows[main.state.optimal_path.index(edited_index) + 1][1]) == edited_position
     main.display.Repaint()
     app.processEvents()
     main.display.View.Dump(str(output / "viewport_abc_reopened.png"))
@@ -420,7 +565,7 @@ def main_smoke():
     assert main.state.current_shape is None and main.state.selected_face is None
     main.display.View.Dump(str(output / "viewport_cleared.png"))
     assert not errors, errors
-    print("Smoke passed: layout recovery, local frame styles, native selection, segmentation, viewpoints, ABC worker, workstation round trip and clear")
+    print("Smoke passed: layout, native selection, segmentation, ABC, scene tree, pose editing, workstation round trip and replan")
     main._app_ready = False
     window.close()
 

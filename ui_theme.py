@@ -420,11 +420,18 @@ APPLICATION_STYLE = Template("""
     QDoubleSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:off { image: url("$up_disabled"); }
     QComboBox::down-arrow:disabled, QSpinBox::down-arrow:disabled, QSpinBox::down-arrow:off,
     QDoubleSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:off { image: url("$down_disabled"); }
+    QDoubleSpinBox[pathPointSpin="true"] { padding: 3px 0 3px 2px; }
+    QDoubleSpinBox[pathPointSpin="true"]::up-button,
+    QDoubleSpinBox[pathPointSpin="true"]::down-button { width: 15px; }
+    QDoubleSpinBox[pathPointSpin="true"] QLineEdit {
+        padding: 0; border: 0; background: transparent;
+    }
 
     QPushButton { background: $button; color: $button_text; border: 1px solid $border; border-radius: 4px; padding: 5px 12px; }
     QPushButton:hover, QPushButton:pressed { background: $pressed; }
     QPushButton:default, QPushButton:focus { border-color: $focus; }
     QPushButton:disabled { color: $button_disabled; }
+    QPushButton#ApplyPathPoint:enabled { background: $selection; color: $selection_text; }
     QStatusBar { background: $raised; color: $raised_text; border-top: 1px solid $divider; }
     QToolTip { background: $base; color: $base_text; border: 1px solid $border; }
 """)

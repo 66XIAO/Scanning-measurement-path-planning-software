@@ -2,6 +2,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import uuid
 
+MANUAL_VIEWPOINT = "manual"
+
 
 @dataclass
 class SensorConfig:
@@ -75,6 +77,8 @@ class AppState:
     optimal_viewpoints: list = field(default_factory=list)
     optimal_viewpoints_with_pose: list = field(default_factory=list)
     optimal_viewpoint_records: list = field(default_factory=list)
+    viewpoint_generation: int = 0  # Runtime identity of the current optimal set.
+    hidden_path_points: set = field(default_factory=set)
 
     # Path
     optimal_path: list = field(default_factory=list)
@@ -163,6 +167,7 @@ class AppState:
         self.operation_history.clear()
 
     def reset_all(self):
+        self.begin_optimal_viewpoint_set()
         self.model_source_path = ""
         self.model_source_name = ""
         self.model_source_format = ""
@@ -215,6 +220,8 @@ class AppState:
         self.obb_boxes_generated = False
 
     def invalidate_after_segmentation(self):
+        self.begin_optimal_viewpoint_set()
+        self.collision_results.clear()
         self.face_centers.clear()
         self.face_normals.clear()
         self.center_view_points.clear()
@@ -256,6 +263,7 @@ class AppState:
 
     def invalidate_after_viewpoints(self):
         """Invalidate selections, collision/path and speed derived from viewpoints."""
+        self.begin_optimal_viewpoint_set()
         self.optimal_viewpoints.clear()
         self.optimal_viewpoints_with_pose.clear()
         self.optimal_viewpoint_records.clear()
@@ -276,6 +284,7 @@ class AppState:
 
     def invalidate_after_optimal_viewpoints(self):
         """Invalidate ordered-path and sensor results after optimal selection."""
+        self.begin_optimal_viewpoint_set()
         self.optimal_path.clear()
         self.last_path_length = 0.0
         self.last_path_algorithm = ""
@@ -288,3 +297,24 @@ class AppState:
         self.collision_results.clear()
         self.collision_detection_executed = False
         self.sensor_volumes_created = False
+
+    def begin_optimal_viewpoint_set(self):
+        self.viewpoint_generation += 1
+        self.hidden_path_points.clear()
+
+    def invalidate_after_path_order(self):
+        self.speed_plan_result = None
+        self.last_speed_csv_path = ""
+        self.last_robodk_import.clear()
+        self.last_reachability_report.clear()
+
+    def invalidate_after_path_edit(self):
+        """Drop derived results after a selected scanner pose changes."""
+        self.invalidate_after_path_order()
+        self.sensor_volumes_list.clear()
+        self.collision_results.clear()
+        self.sensor_volumes_created = False
+        self.collision_detection_executed = False
+        self.collision_process_started = False
+        self.collision_process_finished = False
+        self.collision_process_cancelled = False

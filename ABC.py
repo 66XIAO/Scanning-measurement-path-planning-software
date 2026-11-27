@@ -145,7 +145,8 @@ class TSPConfig:
 
 class ABC_TSP3D:
 
-    def __init__(self, conf: TSPConfig):
+    def __init__(self, conf: TSPConfig, cancel_event=None):
+        self.cancel_event = cancel_event
         self.conf = conf
 
         # 起点、终点可独立固定；其余节点参与排列
@@ -333,6 +334,8 @@ class ABC_TSP3D:
 
     def stopping_condition(self):
         status = bool(self.evalCount >= self.conf.MAXIMUM_EVALUATION)
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            status = True
         if self.conf.SHOW_PROGRESS:
             if status and hasattr(self, "progressbar"):
                 # 检查progressbar的完成状态，兼容不同版本

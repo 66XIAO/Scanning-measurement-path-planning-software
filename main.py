@@ -11,6 +11,7 @@ import math
 import csv
 import hashlib
 import traceback
+from threading import Event
 
 import numpy as np
 import OCC
@@ -26,7 +27,7 @@ from config import (
     VIEWPOINT_DISTANCE, NUM_CANDIDATES_PER_FACE, ZENITH_ANGLE_DEG,
     DEFAULT_ABC_CONFIG, DEFAULT_MSCGA_CONFIG,
 )
-from state import AppState, ViewpointRecord
+from state import AppState, MANUAL_VIEWPOINT, ViewpointRecord
 from geometry import (
     calculate_face_normal, calculate_workpiece_coordinate_size,
     segment_model, generate_viewpoint,
@@ -40,21 +41,18 @@ from collision import (
     create_sensor_volume, check_collision_sweep, summarize_collision_results,
 )
 from planning import (
-    point_distance, build_distance_matrix, calculate_path_length,
-    solve_greedy_open_path, run_abc_solver, run_mscga_solver,
-    solve_sequential_open_path,
+    point_distance, solve_greedy_open_path, run_abc_solver, run_mscga_solver,
 )
 from renderer import (
-    LayerVisibility,
+    LayerVisibility, PathPointOverlay,
     clear_interactive_selection,
-    draw_path_edges,
     erase_all_safely,
     render_scene as _render_scene,
 )
 from ui_panels import (
     show_topmost_message, get_main_window, set_status_message,
-    create_workflow_panel, create_layer_panel, update_workflow_status as _update_ws,
-    sync_layer_panel as _sync_layer_panel, get_user_segment_params,
+    create_workflow_panel, update_workflow_status as _update_ws,
+    get_user_segment_params,
     get_curvature_segment_params,
     get_sensor_parameters_dialog, show_usage_instructions, build_workflow_snapshot,
     format_workflow_snapshot, retranslate_panels,
@@ -96,6 +94,8 @@ from workstation_io import (
     capture_workstation, load_workstation, save_workstation,
 )
 from ui_workspace import WorkspaceUI
+from ui_scene import SceneTree, available_layers
+from path_point_edit import apply_path_point_pose, open_path_length, point_coordinates
 from local_frame_style import read_local_frame_style
 
 
@@ -167,7 +167,14 @@ _face_callback_registered = False
 _awaiting_face_selection = False
 _workstation_io_active = False
 _workspace_ui = None
+_scene_tree = None
+_point_overlay = PathPointOverlay(display)
 _recent_workstations_menu = None
+
+LAYER_ACTIONS = {"action.toggle_model_layer": "model"}
+LAYER_ACTIONS.update({"action.toggle_" + key: key for key in (
+    "workpiece_coordinate_system", "face_centers", "normal_lines", "all_viewpoints",
+    "optimal_viewpoints", "planned_path", "sensor_volumes", "obb_boxes")})
 
 
 # ---------------------------------------------------------------------------
@@ -222,6 +229,7 @@ def _clear_selected_face_highlight(update=False):
 def _do_render(fit_all=True):
     """Centralised scene redraw from current *state*."""
     _clear_selected_face_highlight(update=False)
+    _point_overlay.clear()
     vis = LayerVisibility(
         model=state.show_model,
         workpiece_coordinate_system=state.show_workpiece_coordinate_system,
@@ -232,6 +240,7 @@ def _do_render(fit_all=True):
         planned_path=state.show_planned_path,
         sensor_volumes=state.show_sensor_volumes,
         obb_boxes=state.show_obb_boxes,
+        hidden_path_points=frozenset(state.hidden_path_points.intersection(state.optimal_path)),
     )
     _render_scene(
         display, vis,
@@ -248,11 +257,15 @@ def _do_render(fit_all=True):
         selected_face=state.selected_face,
         local_frame_style=read_local_frame_style(_workspace_ui.settings),
     )
+    _sync_scene_tree()
+    if _scene_tree is not None and _scene_tree.selected is not None:
+        _scene_tree.refresh_overlay()
 
 
 def _update_workflow(message=None):
     _update_ws(message, state)
     update_operation_panel(state)
+    _sync_scene_tree()
 
 
 def _update_window_title():
@@ -271,18 +284,50 @@ def _record_operation(operation, parameters=None, status="completed", summary=""
     update_operation_panel(state)
 
 
-def _sync_layer():
-    _sync_layer_panel({
-        "model": state.show_model,
-        "workpiece_coordinate_system": state.show_workpiece_coordinate_system,
-        "face_centers": state.show_face_centers,
-        "normal_lines": state.show_normal_lines,
-        "all_viewpoints": state.show_all_viewpoints,
-        "optimal_viewpoints": state.show_optimal_viewpoints,
-        "planned_path": state.show_planned_path,
-        "sensor_volumes": state.show_sensor_volumes,
-        "obb_boxes": state.show_obb_boxes,
-    })
+def _sync_scene_tree():
+    if _scene_tree is not None:
+        _scene_tree.sync(state)
+        available = available_layers(state)
+        for key, layer in LAYER_ACTIONS.items():
+            _workspace_ui.actions[key].setChecked(available[layer] and getattr(state, "show_" + layer))
+
+
+def _resolve_pose_draft():
+    return _scene_tree is None or _scene_tree.editor.resolve_draft()
+
+
+def _confirm_viewpoint_rebuild():
+    if not _resolve_pose_draft():
+        return False
+    if any(record.kind == MANUAL_VIEWPOINT for record in state.optimal_viewpoint_records):
+        return show_topmost_message(tr("common.prompt"), tr("scene.pose.rebuild"),
+                                    type="question") == "yes"
+    return True
+
+
+def _locate_path_point(index):
+    camera = display.View.Camera()
+    point = state.optimal_viewpoints[index]
+    shift = gp_Vec(camera.Center(), point)
+    camera.SetEyeAndCenter(camera.Eye().Translated(shift), point)
+    display.Repaint()
+
+
+def _apply_scene_pose(token, position, orientation):
+    if _workstation_busy():
+        raise ValueError(tr("workstation.busy"))
+    workstation, generation, point_set, index = token
+    if ((workstation, generation, point_set) !=
+            (state.workstation_id, state.viewpoint_generation, id(state.optimal_viewpoints))):
+        raise ValueError(tr("scene.pose.stale"))
+    if apply_path_point_pose(state, index, position, orientation):
+        _record_operation("edit_path_point", {
+            "point": state.optimal_path.index(index) + 1,
+            "position_mm": position, "quaternion_wxyz": orientation,
+        })
+        _do_render(fit_all=False)
+        _update_workflow(tr("scene.pose.applied"))
+        set_status_message(tr("scene.pose.applied"))
 
 
 def _add_translated_menu(stable_name, translation_key):
@@ -325,6 +370,8 @@ def _retranslate_main_ui(_locale=None):
             action.setText(tr(str(translation_key)))
     retranslate_ribbon()
     retranslate_panels(state)
+    if _scene_tree is not None:
+        _scene_tree.retranslate()
     if _workspace_ui is not None:
         _workspace_ui.refresh_favorites()
         if _workspace_ui.search is not None:
@@ -363,23 +410,27 @@ def load_language_json(event=None):
 # 5. Background-task runner
 # ---------------------------------------------------------------------------
 
-def run_background_task(title, message, fn, on_success, on_error=None):
+def run_background_task(title, message, fn, on_success, on_error=None, cancel_event=None):
+    def success(result):
+        _sync_scene_tree()
+        on_success(result)
+
     def failure(error_text):
+        _sync_scene_tree()
         if on_error:
             on_error(error_text)
         else:
             show_topmost_message(tr("common.error"), error_text, type="error")
-    return task_runner.run(title, message, fn, on_success, failure)
+    worker = task_runner.run(title, message, fn, success, failure, cancel_event=cancel_event)
+    _sync_scene_tree()
+    return worker
 
 
 def run_occ_native_task(title, message, fn, on_success, on_error=None, cancel_event=None):
     """Run an OCC object-producing task on a version-compatible thread."""
     if OCC_BACKGROUND_OBJECTS_SUPPORTED:
-        if cancel_event is not None:
-            return task_runner.run(title, message, fn, on_success, on_error,
-                                   cancel_event=cancel_event)
         return run_background_task(
-            title, message, fn, on_success, on_error)
+            title, message, fn, on_success, on_error, cancel_event=cancel_event)
 
     # pythonOCC/OCCT 7.4 can complete the calculation in a QThread but crash
     # natively when the returned TopoDS objects are rendered on the GUI thread.
@@ -415,23 +466,6 @@ def run_occ_native_task(title, message, fn, on_success, on_error=None, cancel_ev
 # 6. Path helpers
 # ---------------------------------------------------------------------------
 
-def _delete_existing_path():
-    state.optimal_path.clear()
-    state.last_path_length = 0.0
-    state.last_path_algorithm = ""
-    state.path_algorithm_diagnostics.clear()
-    state.speed_plan_result = None
-    state.last_speed_csv_path = ""
-    state.last_robodk_import.clear()
-    state.last_reachability_report.clear()
-    for obj in state.optimal_path_objects:
-        try:
-            display.Context.Erase(obj, True)
-        except Exception:
-            pass
-    state.optimal_path_objects.clear()
-
-
 def _resolve_optimal_viewpoint_records():
     if len(state.optimal_viewpoint_records) == len(state.optimal_viewpoints_with_pose):
         return list(state.optimal_viewpoint_records)
@@ -461,39 +495,6 @@ def _current_path_signature(records=None, metadata=None):
         metadata.get("source_pose_records", records),
         state.optimal_path,
         metadata)
-
-
-def _invalidate_after_path_mutation(keep_path=True):
-    state.speed_plan_result = None
-    state.last_speed_csv_path = ""
-    state.last_robodk_import.clear()
-    state.last_reachability_report.clear()
-    state.sensor_volumes_list.clear()
-    state.sensor_volume_objects.clear()
-    state.collision_detection_executed = False
-    state.sensor_volumes_created = False
-    if not keep_path:
-        state.optimal_path.clear()
-        state.last_path_length = 0.0
-        state.last_path_algorithm = ""
-        state.path_algorithm_diagnostics.clear()
-        for obj in state.optimal_path_objects:
-            try:
-                display.Context.Erase(obj, True)
-            except Exception:
-                pass
-        state.optimal_path_objects.clear()
-    else:
-        for obj in state.optimal_path_objects:
-            try:
-                display.Context.Erase(obj, True)
-            except Exception:
-                pass
-        state.optimal_path_objects.clear()
-        if state.optimal_path and state.optimal_viewpoints:
-            dist_matrix = build_distance_matrix(state.optimal_viewpoints)
-            state.last_path_length = calculate_path_length(state.optimal_path, dist_matrix)
-    _do_render(fit_all=True)
 
 
 def _repair_settings_from_metadata(pose_metadata):
@@ -569,6 +570,8 @@ def _confirm_discard_or_save():
     if _workstation_busy():
         show_topmost_message(tr("common.prompt"), tr("workstation.busy"), type="warning")
         return False
+    if not _resolve_pose_draft():
+        return False
     if not state.workstation_dirty:
         return True
     box = QtWidgets.QMessageBox(get_main_window())
@@ -622,6 +625,7 @@ def _clear_runtime_scene():
     global _awaiting_face_selection
     _awaiting_face_selection = False
     _clear_selected_face_highlight(update=False)
+    _point_overlay.clear()
     erase_all_safely(display, release_adaptive=True)
     center_points_objects.clear()
     normal_line_objects.clear()
@@ -639,7 +643,6 @@ def new_workstation(event=None):
     state.begin_new_workstation()
     state.record_operation("new_workstation", mark_dirty=False)
     path_planning_prompt_confirmed = False
-    _sync_layer()
     _update_workflow(tr("workstation.new.complete"))
     _update_window_title()
     return True
@@ -720,7 +723,6 @@ def open_workstation_from_path(path, confirm_changes=True):
                 candidate.settings.get("collision_detection_enabled", True))
             _do_render(fit_all=not bool(candidate.view_state))
             _restore_view_state(candidate.view_state)
-            _sync_layer()
             _update_workflow(tr(
                 "workstation.open.complete", filename=os.path.basename(path)))
             _update_window_title()
@@ -780,7 +782,7 @@ def import_model_from_path(file_path):
     if _workstation_busy():
         show_topmost_message(tr("common.prompt"), tr("workstation.busy"), type="warning")
         return
-    if state.workstation_dirty and not _confirm_discard_or_save():
+    if not _confirm_discard_or_save():
         return
     file_path = os.path.abspath(os.fspath(file_path))
 
@@ -802,8 +804,7 @@ def import_model_from_path(file_path):
         new_shape, axis_size = import_result
         # Commit atomically only after parsing succeeds. Cancelling or a read
         # error leaves the previously loaded model and downstream state intact.
-        _clear_selected_face_highlight(update=False)
-        erase_all_safely(display, release_adaptive=True)
+        _clear_runtime_scene()
         state.reset_all()
         _awaiting_face_selection = False
         state.current_shape = new_shape
@@ -815,7 +816,6 @@ def import_model_from_path(file_path):
                           summary=os.path.basename(file_path))
         path_planning_prompt_confirmed = False
         _do_render()
-        _sync_layer()
         _update_workflow(tr(
             "message.import.success", filename=os.path.basename(file_path)))
         print("Model imported successfully: {}".format(os.path.basename(file_path)))
@@ -838,7 +838,7 @@ def clear_model(event=None):
     if _workstation_busy():
         show_topmost_message(tr("common.prompt"), tr("workstation.busy"), type="warning")
         return
-    if state.workstation_dirty and not _confirm_discard_or_save():
+    if not _confirm_discard_or_save():
         return
     result = show_topmost_message(
         tr("message.confirm_clear.title"),
@@ -848,6 +848,7 @@ def clear_model(event=None):
 
     try:
         _clear_selected_face_highlight(update=False)
+        _point_overlay.clear()
         for cs in state.coordinate_systems:
             try:
                 display.Context.Erase(cs, True)
@@ -961,7 +962,7 @@ def segment_faces(event=None):
         return
     try:
         params = get_user_segment_params(current=state.segmentation_parameters)
-        if not params:
+        if not params or not _confirm_viewpoint_rebuild():
             return
         u, v = params
         shape_to_segment = state.current_shape
@@ -1048,7 +1049,6 @@ def segment_faces(event=None):
 def segment_faces_curvature(event=None):
     """Independent third method; the existing auto segmentation stays unchanged."""
     from dataclasses import asdict
-    from threading import Event
     if not state.current_shape:
         show_topmost_message(tr("common.prompt"), tr("message.require.model"))
         return
@@ -1062,7 +1062,7 @@ def segment_faces_curvature(event=None):
         target = selected_index if state.selected_face is not None else -1
         current = saved if saved.get("target", -1) == target else {}
         request = get_curvature_segment_params(recommended, current=current)
-        if request is None:
+        if request is None or not _confirm_viewpoint_rebuild():
             return
         config = recommended if request.mode == "target_count" else request.config
     except Exception as error:
@@ -1136,6 +1136,8 @@ def get_centers(event=None, render=True):
     if not state.current_faces:
         show_topmost_message(tr("common.prompt"), tr("message.require.segment"))
         return
+    if render and not _confirm_viewpoint_rebuild():
+        return
     try:
         state.invalidate_after_centers()
         state.face_centers.clear()
@@ -1181,6 +1183,8 @@ def generate_center_viewpoints(event=None):
     if not state.current_faces:
         show_topmost_message(tr("common.prompt"), tr("message.require.segment"))
         return
+    if not _confirm_viewpoint_rebuild():
+        return
     try:
         state.invalidate_after_viewpoints()
         state.view_points.clear()
@@ -1224,6 +1228,8 @@ def generate_center_viewpoints(event=None):
 def generate_candidate_viewpoints(event=None):
     if not state.current_faces:
         show_topmost_message(tr("common.prompt"), tr("message.require.segment"))
+        return
+    if not _confirm_viewpoint_rebuild():
         return
     try:
         state.invalidate_after_viewpoints()
@@ -1278,6 +1284,8 @@ def filter_optimal_viewpoints(event=None):
         return
     if not state.face_centers:
         show_topmost_message(tr("common.prompt"), tr("message.require.centers"))
+        return
+    if not _confirm_viewpoint_rebuild():
         return
     try:
         state.invalidate_after_optimal_viewpoints()
@@ -1390,21 +1398,8 @@ def create_sensor_volumes_ui(event=None):
         return
 
     try:
-        # Clear previous sensor volume visuals
-        for obj in state.sensor_volume_objects:
-            try:
-                display.Context.Remove(obj, True)
-            except Exception:
-                try:
-                    display.Context.Erase(obj, True)
-                except Exception:
-                    pass
-        state.sensor_volume_objects.clear()
         state.sensor_volumes_list.clear()
-        display.Context.UpdateCurrentViewer()
-        display.Repaint()
 
-        created = 0
         for vp, pose in viewpoints_with_pose:
             if pose is None:
                 continue
@@ -1412,17 +1407,14 @@ def create_sensor_volumes_ui(event=None):
                 box, vertices, color = create_sensor_volume(vp, pose, state.sensor_size_config)
                 if box and vertices:
                     state.sensor_volumes_list.append((box, vertices, color))
-                    obj = display.DisplayShape(box, color=color, transparency=0.3, update=False)
-                    if obj:
-                        state.sensor_volume_objects.append(obj)
-                        created += 1
             except Exception as e:
                 print("Failed to create sensor volume: {}".format(str(e)))
 
-        display.Repaint()
+        created = len(state.sensor_volumes_list)
         state.sensor_volumes_created = True
         state.collision_results.clear()
         state.collision_detection_executed = False
+        _do_render(fit_all=False)
         _record_operation("create_sensor_volumes", state.sensor_size_config,
                           summary="{} volumes".format(created))
         print("Sensor volumes created: {}".format(created))
@@ -1438,34 +1430,23 @@ def create_sensor_volumes_ui(event=None):
             type="error")
 
 
+def _build_face_obbs():
+    boxes = []
+    for face in state.current_faces:
+        obb, box_shape, _ = generate_face_obb(face)
+        if obb and box_shape:
+            boxes.append(obb)
+    state.face_obbs[:] = boxes
+    state.obb_boxes_generated = True
+    _do_render(fit_all=False)
+
+
 def generate_min_bounding_boxes(event=None):
     if not state.current_faces:
         show_topmost_message(tr("common.prompt"), tr("message.require.segment"))
         return
     try:
-        for obj in state.obb_visualizations:
-            try:
-                display.Context.Remove(obj, True)
-            except Exception:
-                try:
-                    display.Context.Erase(obj, True)
-                except Exception:
-                    pass
-        state.obb_visualizations.clear()
-        state.face_obbs.clear()
-        display.Context.UpdateCurrentViewer()
-        display.Repaint()
-
-        for face in state.current_faces:
-            obb, box_shape, obb_color = generate_face_obb(face)
-            if obb and box_shape:
-                state.face_obbs.append(obb)
-                vis = display.DisplayShape(box_shape, color=obb_color, transparency=0.7, update=False)
-                if vis:
-                    state.obb_visualizations.append(vis)
-
-        display.Repaint()
-        state.obb_boxes_generated = True
+        _build_face_obbs()
         state.collision_results.clear()
         state.collision_detection_executed = False
         _record_operation("generate_obb_boxes",
@@ -1491,28 +1472,7 @@ def execute_collision_detection(event=None):
             if not state.current_faces:
                 show_topmost_message(tr("common.prompt"), tr("message.require.segment"))
                 return
-            state.face_obbs.clear()
-            for obj in state.obb_visualizations:
-                try:
-                    display.Context.Remove(obj, True)
-                except Exception:
-                    try:
-                        display.Context.Erase(obj, True)
-                    except Exception:
-                        pass
-            state.obb_visualizations.clear()
-            display.Context.UpdateCurrentViewer()
-            display.Repaint()
-
-            for face in state.current_faces:
-                obb, box_shape, obb_color = generate_face_obb(face)
-                if obb and box_shape:
-                    state.face_obbs.append(obb)
-                    vis = display.DisplayShape(box_shape, color=obb_color, transparency=0.7, update=False)
-                    if vis:
-                        state.obb_visualizations.append(vis)
-            display.Repaint()
-            state.obb_boxes_generated = True
+            _build_face_obbs()
             _update_workflow(tr(
                 "message.obb.complete", count=len(state.face_obbs)))
 
@@ -1581,178 +1541,105 @@ def demo_collision_detection(event=None):
 # 10. Path planning handlers
 # ---------------------------------------------------------------------------
 
-def connect_sequentially(event=None):
+def _run_path_solver(algorithm, confirm=True, notify=True):
+    if _workstation_busy():
+        show_topmost_message(tr("common.prompt"), tr("workstation.busy"), type="warning")
+        return
     if not state.optimal_viewpoints:
-        show_topmost_message(
-            tr("common.prompt"), tr("message.require.optimal_viewpoints"))
+        show_topmost_message(tr("common.prompt"), tr("message.require.optimal_viewpoints"))
         return
-    if not _confirm_path_prompt():
+    if algorithm != "greedy" and len(state.optimal_viewpoints) < 2:
+        show_topmost_message(tr("common.prompt"), tr("message.require.two_viewpoints"))
         return
-    try:
-        _delete_existing_path()
-        n = len(state.optimal_viewpoints)
-        if n < 2:
-            show_topmost_message(
-                tr("common.prompt"), tr("message.require.two_viewpoints"))
+    if not _resolve_pose_draft() or (confirm and not _confirm_path_prompt()):
+        return
+
+    points = tuple(state.optimal_viewpoints)
+    identity = state.workstation_id, state.viewpoint_generation
+    params = {"algorithm": algorithm}
+    cancelled = Event()
+
+    def failure(error):
+        if cancelled.is_set():
+            set_status_message(tr("scene.path.cancelled"))
             return
-        state.optimal_path = list(range(n))
-        state.last_path_algorithm = "sequential"
-        state.path_algorithm_diagnostics = {"algorithm": "sequential"}
-        dist_matrix = build_distance_matrix(state.optimal_viewpoints)
-        draw_path_edges(display, state.optimal_path, state.optimal_viewpoints, state.optimal_path_objects)
-        total = calculate_path_length(state.optimal_path, dist_matrix)
-        state.last_path_length = total
-        state.algorithm_parameters["path"] = {"algorithm": "sequential"}
-        _record_operation("plan_path", state.algorithm_parameters["path"],
-                          summary="length {:.3f} mm".format(total))
-        display.FitAll()
-        message = tr("message.path.sequential_complete", length=total)
+        show_topmost_message(tr("common.error"), tr("scene.path.failed", error=error), type="error")
+
+    def success(result):
+        if cancelled.is_set():
+            set_status_message(tr("scene.path.cancelled"))
+            return
+        if identity != (state.workstation_id, state.viewpoint_generation) or (
+                len(points) != len(state.optimal_viewpoints) or
+                any(old is not new for old, new in zip(points, state.optimal_viewpoints))):
+            set_status_message(tr("scene.path.stale"))
+            return
+        try:
+            order = [int(i) for i in result["best_tour"]]
+            if len(order) != len(points) or set(order) != set(range(len(points))):
+                raise ValueError(tr("scene.path.invalid_order"))
+            length = open_path_length(points, order)
+        except (KeyError, TypeError, ValueError) as exc:
+            failure(exc)
+            return
+        state.optimal_path = order
+        state.last_path_algorithm = algorithm
+        state.last_path_length = length
+        state.algorithm_parameters["path"] = dict(params)
+        state.path_algorithm_diagnostics = {
+            key: value for key, value in result.items() if key != "best_tour"}
+        state.path_algorithm_diagnostics["algorithm"] = algorithm
+        state.invalidate_after_path_order()
+        _record_operation("plan_path", params, summary="length {:.3f} mm".format(length))
+        _do_render(fit_all=False)
+        key = algorithm + "_complete" if notify else "complete"
+        message = tr("message.path." + key, length=length)
         _update_workflow(message)
-        show_topmost_message(tr("common.success"), message)
-    except Exception as e:
-        print("Error in sequential path planning: {}".format(str(e)))
-        traceback.print_exc()
+        if notify:
+            show_topmost_message(tr("common.success"), message)
+
+    if algorithm in ("sequential", "greedy"):
+        try:
+            order = (list(range(len(points))) if algorithm == "sequential" else
+                     solve_greedy_open_path(points)[0])
+        except Exception as exc:
+            failure(exc)
+            return
+        success({"best_tour": order})
+        return
+
+    coordinates = np.array([point_coordinates(point) for point in points])
+    if algorithm == "abc":
+        params.update(vars(DEFAULT_ABC_CONFIG))
+        solver = run_abc_solver
+    else:
+        params.update(vars(DEFAULT_MSCGA_CONFIG), closed_tour=False)
+        solver = run_mscga_solver
+    set_status_message(tr("message.path." + algorithm + "_running"))
+    run_background_task(tr("action.solve_" + algorithm),
+                        tr("message.path." + algorithm + "_executing"),
+                        lambda: solver(coordinates, cancel_event=cancelled),
+                        success, failure, cancel_event=cancelled)
+
+
+def connect_sequentially(event=None):
+    _run_path_solver("sequential")
 
 
 def solve_with_greedy_algorithm(event=None):
-    if not state.optimal_viewpoints:
-        show_topmost_message(
-            tr("common.prompt"), tr("message.require.optimal_viewpoints"))
-        return
-    if not _confirm_path_prompt():
-        return
-    try:
-        _delete_existing_path()
-        state.optimal_path, dist_matrix = solve_greedy_open_path(state.optimal_viewpoints)
-        state.last_path_algorithm = "greedy"
-        state.path_algorithm_diagnostics = {"algorithm": "greedy"}
-        draw_path_edges(display, state.optimal_path, state.optimal_viewpoints, state.optimal_path_objects)
-        total = calculate_path_length(state.optimal_path, dist_matrix)
-        state.last_path_length = total
-        state.algorithm_parameters["path"] = {"algorithm": "greedy"}
-        _record_operation("plan_path", state.algorithm_parameters["path"],
-                          summary="length {:.3f} mm".format(total))
-        display.FitAll()
-        message = tr("message.path.greedy_complete", length=total)
-        _update_workflow(message)
-        show_topmost_message(tr("common.success"), message)
-    except Exception as e:
-        print("Error in greedy algorithm: {}".format(str(e)))
-        traceback.print_exc()
+    _run_path_solver("greedy")
 
 
 def solve_with_abc_algorithm(event=None):
-    if not state.optimal_viewpoints:
-        show_topmost_message(
-            tr("common.prompt"), tr("message.require.optimal_viewpoints"))
-        return
-    if not _confirm_path_prompt():
-        return
-    n = len(state.optimal_viewpoints)
-    if n < 2:
-        show_topmost_message(
-            tr("common.prompt"), tr("message.require.two_viewpoints"))
-        return
-
-    _delete_existing_path()
-    state.algorithm_parameters["path"] = dict(
-        vars(DEFAULT_ABC_CONFIG), algorithm="abc")
-    abc_points = np.array([[p.X(), p.Y(), p.Z()] for p in state.optimal_viewpoints])
-    set_status_message(tr("message.path.abc_running"))
-
-    def on_success(result):
-        state.optimal_path = list(result["best_tour"])
-        state.last_path_algorithm = "abc"
-        state.path_algorithm_diagnostics = {
-            key: value for key, value in result.items() if key != "best_tour"}
-        state.last_path_length = result["best_length"]
-        _record_operation("plan_path", state.algorithm_parameters["path"],
-                          summary="length {:.3f} mm".format(result["best_length"]))
-        draw_path_edges(display, state.optimal_path, state.optimal_viewpoints, state.optimal_path_objects)
-        display.FitAll()
-        display.Repaint()
-        message = tr("message.path.abc_complete", length=result["best_length"])
-        _update_workflow(message)
-        show_topmost_message(tr("common.success"), message)
-
-    def on_error(error_text):
-        print("Error in ABC path planning: {}".format(error_text))
-        show_topmost_message(
-            tr("common.error"),
-            tr("message.path.abc_failed", error=error_text),
-            type="error")
-
-    run_background_task(tr("action.solve_abc"),
-                        tr("message.path.abc_executing"),
-                        lambda: run_abc_solver(abc_points), on_success, on_error)
+    _run_path_solver("abc")
 
 
 def solve_with_mscga_algorithm(event=None):
-    if not state.optimal_viewpoints:
-        show_topmost_message(
-            tr("common.prompt"), tr("message.require.optimal_viewpoints"))
-        return
-    if not _confirm_path_prompt():
-        return
-    n = len(state.optimal_viewpoints)
-    if n < 2:
-        show_topmost_message(
-            tr("common.prompt"), tr("message.require.two_viewpoints"))
-        return
-
-    _delete_existing_path()
-    state.algorithm_parameters["path"] = dict(
-        vars(DEFAULT_MSCGA_CONFIG), algorithm="mscga", closed_tour=False)
-    set_status_message(tr("message.path.mscga_running"))
-
-    def on_success(result):
-        state.optimal_path = list(result["best_tour"])
-        state.last_path_algorithm = "mscga"
-        state.path_algorithm_diagnostics = {
-            key: value for key, value in result.items() if key != "best_tour"}
-        state.last_path_length = result["best_length"]
-        _record_operation("plan_path", state.algorithm_parameters["path"],
-                          summary="length {:.3f} mm".format(result["best_length"]))
-        draw_path_edges(display, state.optimal_path, state.optimal_viewpoints, state.optimal_path_objects)
-        display.FitAll()
-        display.Repaint()
-        message = tr("message.path.mscga_complete", length=result["best_length"])
-        _update_workflow(message)
-        show_topmost_message(tr("common.success"), message)
-
-    def on_error(error_text):
-        print("Error in MSCGA path planning: {}".format(error_text))
-        show_topmost_message(
-            tr("common.error"),
-            tr("message.path.mscga_failed", error=error_text),
-            type="error")
-
-    run_background_task(tr("action.solve_mscga"),
-                        tr("message.path.mscga_executing"),
-                        lambda: run_mscga_solver(state.optimal_viewpoints), on_success, on_error)
+    _run_path_solver("mscga")
 
 
 def plan_path(event=None):
-    if not state.optimal_viewpoints:
-        show_topmost_message(
-            tr("common.prompt"), tr("message.require.optimal_viewpoints"))
-        return
-    try:
-        _delete_existing_path()
-        state.optimal_path, dist_matrix = solve_greedy_open_path(state.optimal_viewpoints)
-        state.last_path_algorithm = "greedy"
-        state.path_algorithm_diagnostics = {"algorithm": "greedy"}
-        draw_path_edges(display, state.optimal_path, state.optimal_viewpoints, state.optimal_path_objects)
-        total = calculate_path_length(state.optimal_path, dist_matrix)
-        state.last_path_length = total
-        state.algorithm_parameters["path"] = {"algorithm": "greedy"}
-        _record_operation("plan_path", state.algorithm_parameters["path"],
-                          summary="length {:.3f} mm".format(total))
-        display.FitAll()
-        _update_workflow(tr("message.path.complete", length=total))
-    except Exception as e:
-        print("Error in path planning: {}".format(str(e)))
-        traceback.print_exc()
+    _run_path_solver("greedy", confirm=False, notify=False)
 
 
 # ---------------------------------------------------------------------------
@@ -2146,6 +2033,8 @@ def plan_path_speeds(event=None):
 
 
 def repair_ur10_reachability_failures(event=None):
+    if _workstation_busy() or not _resolve_pose_draft():
+        return
     """Replace unreachable ordered path points with same-face reachable candidates."""
     if not state.optimal_path or not state.optimal_viewpoints_with_pose:
         show_topmost_message(tr("common.prompt"), tr("message.require.path"))
@@ -2262,12 +2151,13 @@ def repair_ur10_reachability_failures(event=None):
             return
 
         previous_algorithm = state.last_path_algorithm or "greedy"
-        state.optimal_viewpoints = list(repair_result.updated_optimal_viewpoints)
-        state.optimal_viewpoints_with_pose = list(
-            repair_result.updated_optimal_viewpoints_with_pose)
-        state.optimal_viewpoint_records = list(
-            repair_result.updated_optimal_viewpoint_records)
-        _invalidate_after_path_mutation(keep_path=True)
+        state.optimal_viewpoints[:] = repair_result.updated_optimal_viewpoints
+        state.optimal_viewpoints_with_pose[:] = repair_result.updated_optimal_viewpoints_with_pose
+        state.optimal_viewpoint_records[:] = repair_result.updated_optimal_viewpoint_records
+        state.last_path_length = open_path_length(state.optimal_viewpoints, state.optimal_path)
+        state.path_algorithm_diagnostics.clear()
+        state.invalidate_after_path_edit()
+        _do_render(fit_all=False)
         final_report = dict(repair_result.final_report)
         final_report["source_pose_records"] = repair_result.final_source_records
         final_report["path_signature"] = compute_path_signature(
@@ -2387,81 +2277,87 @@ def import_speed_plan_to_robodk(event=None):
 # 13. Toggle / layer handlers
 # ---------------------------------------------------------------------------
 
-def _toggle_flag(flag_name, layer_key, required_condition=True, prompt_key=None):
-    if not required_condition:
-        show_topmost_message(
-            tr("common.prompt"),
-            tr(prompt_key) if prompt_key else tr("message.require.data"))
-        _sync_layer()
+def _set_layer_visibility(layer, visible):
+    if not available_layers(state)[layer]:
+        _sync_scene_tree()
         return
-    current = getattr(state, flag_name)
-    setattr(state, flag_name, not current)
-    _record_operation("set_layer_visibility", {
-        "layer": layer_key, "visible": not current})
-    action = tr("common.shown") if not current else tr("common.hidden")
-    _do_render()
-    set_status_message(tr(
-        "message.layer_toggled", layer=tr("layer." + layer_key), state=action))
+    flag = "show_" + layer
+    if getattr(state, flag) == visible:
+        return
+    setattr(state, flag, visible)
+    _record_operation("set_layer_visibility", {"layer": layer, "visible": visible})
+    _do_render(fit_all=False)
+    set_status_message(tr("message.layer_toggled", layer=tr("layer." + layer),
+                          state=tr("common.shown" if visible else "common.hidden")))
+
+
+def _set_path_point_visibility(index, visible):
+    if index not in state.optimal_path or not state.show_optimal_viewpoints:
+        return
+    hidden = state.hidden_path_points
+    if visible == (index not in hidden):
+        return
+    if visible:
+        hidden.discard(index)
+    else:
+        hidden.add(index)
+    _record_operation("set_path_point_visibility", {
+        "point": state.optimal_path.index(index) + 1, "visible": visible})
+    _do_render(fit_all=False)
+
+
+def _toggle_layer(layer, prompt_key):
+    if not available_layers(state)[layer]:
+        show_topmost_message(tr("common.prompt"), tr(prompt_key))
+        _sync_scene_tree()
+        return
+    _set_layer_visibility(layer, not getattr(state, "show_" + layer))
 
 
 def toggle_model_layer(event=None):
-    _toggle_flag("show_model", "model",
-                 state.current_shape is not None, "message.require.model")
+    _toggle_layer("model", "message.require.model")
+
 
 def toggle_workpiece_coordinate_system(event=None):
-    _toggle_flag(
-        "show_workpiece_coordinate_system", "workpiece_coordinate_system",
-        state.current_shape is not None, "message.require.model")
+    _toggle_layer("workpiece_coordinate_system", "message.require.model")
+
 
 def toggle_face_centers(event=None):
-    _toggle_flag("show_face_centers", "face_centers",
-                 bool(state.face_centers), "message.require.centers")
+    _toggle_layer("face_centers", "message.require.centers")
+
 
 def toggle_normal_lines(event=None):
-    _toggle_flag("show_normal_lines", "normal_lines",
-                 bool(state.center_view_points), "message.require.viewpoints")
+    _toggle_layer("normal_lines", "message.require.viewpoints")
+
 
 def toggle_all_viewpoints(event=None):
-    _toggle_flag("show_all_viewpoints", "all_viewpoints",
-                 bool(state.view_points), "message.require.viewpoints")
+    _toggle_layer("all_viewpoints", "message.require.viewpoints")
+
 
 def toggle_optimal_viewpoints(event=None):
-    _toggle_flag("show_optimal_viewpoints", "optimal_viewpoints",
-                 bool(state.optimal_viewpoints), "message.require.optimal_viewpoints")
+    _toggle_layer("optimal_viewpoints", "message.require.optimal_viewpoints")
+
 
 def toggle_planned_path(event=None):
-    _toggle_flag("show_planned_path", "planned_path",
-                 bool(state.optimal_path and state.optimal_viewpoints),
-                 "message.require.path")
+    _toggle_layer("planned_path", "message.require.path")
+
 
 def toggle_sensor_volumes(event=None):
-    _toggle_flag("show_sensor_volumes", "sensor_volumes",
-                 bool(state.sensor_volumes_list), "message.require.sensor_volumes")
+    _toggle_layer("sensor_volumes", "message.require.sensor_volumes")
+
 
 def toggle_obb_boxes(event=None):
-    _toggle_flag("show_obb_boxes", "obb_boxes",
-                 bool(state.face_obbs), "message.require.obb")
+    _toggle_layer("obb_boxes", "message.require.obb")
 
-
-# ---------------------------------------------------------------------------
-# 13. Workflow / layer panel wrappers
-# ---------------------------------------------------------------------------
 
 def create_workflow_panel_ui(event=None):
     create_workflow_panel()
 
-def create_layer_panel_ui(event=None):
-    create_layer_panel({
-        "model": toggle_model_layer,
-        "workpiece_coordinate_system": toggle_workpiece_coordinate_system,
-        "face_centers": toggle_face_centers,
-        "normal_lines": toggle_normal_lines,
-        "all_viewpoints": toggle_all_viewpoints,
-        "optimal_viewpoints": toggle_optimal_viewpoints,
-        "planned_path": toggle_planned_path,
-        "sensor_volumes": toggle_sensor_volumes,
-        "obb_boxes": toggle_obb_boxes,
-    })
+
+def show_scene_tree():
+    _scene_tree.dock.show()
+    _scene_tree.dock.raise_()
+
 
 def create_operation_panel_ui(event=None):
     create_operation_panel(state)
@@ -2577,7 +2473,7 @@ Usage Instructions:
 
 
 def run():
-    global _language_subscription, _workspace_ui, _recent_workstations_menu
+    global _language_subscription, _workspace_ui, _scene_tree, _recent_workstations_menu
     print("=== 3D Model Processing and Path Planning System ===")
     # Print usage to console instead of showing a blocking dialog at startup.
     # Users can access it later via Help -> show_usage_instructions.
@@ -2662,7 +2558,7 @@ def run():
         "WorkflowStatusDock", create_workflow_panel_ui),
                            "action.create_workflow_panel")
     _add_translated_action("View", lambda: _toggle_panel(
-        "LayerControlDock", create_layer_panel_ui),
+        "SceneTreeDock", show_scene_tree),
                            "action.create_layer_panel")
     _add_translated_action("View", lambda: _toggle_panel(
         "OperationHistoryDock", create_operation_panel_ui),
@@ -2722,7 +2618,7 @@ def run():
         "WorkflowStatusDock", create_workflow_panel_ui),
                            "action.create_workflow_panel")
     _add_translated_action("Help", lambda: _toggle_panel(
-        "LayerControlDock", create_layer_panel_ui),
+        "SceneTreeDock", show_scene_tree),
                            "action.create_layer_panel")
     _add_translated_action("Help", lambda: _toggle_panel(
         "OperationHistoryDock", create_operation_panel_ui),
@@ -2804,16 +2700,26 @@ def run():
     close_filter = MainWindowCloseEvent(QtWidgets.QApplication.instance())
     QtWidgets.QApplication.instance().installEventFilter(close_filter)
 
-    # Create panels by default
+    window = get_main_window()
+    _scene_tree = SceneTree(
+        QtCore, QtGui, QtWidgets, window, _set_layer_visibility, _set_path_point_visibility,
+        _apply_scene_pose, lambda index, draft: _point_overlay.show(state, index, draft),
+        _locate_path_point, _workstation_busy)
+    _workspace_ui.can_change_layout = _resolve_pose_draft
+    for key in LAYER_ACTIONS:
+        actions_by_key[key].setCheckable(True)
+    _sync_scene_tree()
     create_workflow_panel_ui()
-    create_layer_panel_ui()
+    window.findChild(QtWidgets.QDockWidget, "WorkflowStatusDock").hide()
+    window.resizeDocks([_scene_tree.dock], [230], QtCore.Qt.Horizontal)
     create_operation_panel_ui()
     if not _workspace_ui.settings.contains("dockState"):
         get_main_window().findChild(QtWidgets.QDockWidget,
                                     "OperationHistoryDock").hide()
     _workspace_ui.remember_default_layout()
+    _scene_tree.editor.dock.hide()
     for key, dock_name in (("action.create_workflow_panel", "WorkflowStatusDock"),
-                           ("action.create_layer_panel", "LayerControlDock"),
+                           ("action.create_layer_panel", "SceneTreeDock"),
                            ("action.create_operation_panel", "OperationHistoryDock")):
         dock = get_main_window().findChild(QtWidgets.QDockWidget, dock_name)
         related = [item for item in _translated_actions

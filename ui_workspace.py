@@ -15,6 +15,7 @@ from viewport_background import (DEFAULT_VIEWPORT_BACKGROUND,
                                  read_viewport_background)
 
 CONFIG_VERSION = 1
+DOCK_LAYOUT_VERSION = 1
 DEFAULT_FAVORITES = ["action.import_model", "action.save_workstation",
                      "action.segment_faces", "action.filter_optimal_viewpoints"]
 
@@ -44,6 +45,7 @@ class WorkspaceUI:
         self.search = None
         self.favorites_button = None
         self.redraw_scene = None
+        self.can_change_layout = lambda: True
         # Qt5 exposes QShortcut in QtWidgets; Qt6 moved it to QtGui.
         # Resolve lazily: a getattr default would evaluate QtWidgets.QShortcut
         # even when the Qt6 class is available.
@@ -441,7 +443,7 @@ class WorkspaceUI:
         if geometry:
             self.window.restoreGeometry(geometry)
         if state:
-            if not self.window.restoreState(state):
+            if not self._restore_dock_state(state):
                 self.default_layout()
         ensure_primary_ribbon_visible(self.window)
         screens = self.QtWidgets.QApplication.screens()
@@ -456,15 +458,18 @@ class WorkspaceUI:
         from ui_theme import ensure_primary_ribbon_visible
         ensure_primary_ribbon_visible(self.window)
         self.settings.setValue("windowGeometry", self.window.saveGeometry())
-        self.settings.setValue("dockState", self.window.saveState())
+        self.settings.setValue("dockState", self.window.saveState(DOCK_LAYOUT_VERSION))
         self.settings.sync()
 
     def default_layout(self):
+        if not self.can_change_layout():
+            return
         from ui_theme import ensure_primary_ribbon_visible
         if self.window.isFullScreen():
             self.window.showNormal()
-        docks = (("WorkflowStatusDock", self.QtCore.Qt.LeftDockWidgetArea, True),
-                 ("LayerControlDock", self.QtCore.Qt.RightDockWidgetArea, True),
+        docks = (("SceneTreeDock", self.QtCore.Qt.LeftDockWidgetArea, True),
+                 ("PathPointPropertiesDock", self.QtCore.Qt.RightDockWidgetArea, False),
+                 ("WorkflowStatusDock", self.QtCore.Qt.BottomDockWidgetArea, False),
                  ("OperationHistoryDock", self.QtCore.Qt.BottomDockWidgetArea, False))
         for name, area, visible in docks:
             dock = self.window.findChild(self.QtWidgets.QDockWidget, name)
@@ -474,16 +479,16 @@ class WorkspaceUI:
                 dock.setFloating(False)
             self.window.addDockWidget(area, dock)
             dock.setVisible(visible)
-        left = self.window.findChild(self.QtWidgets.QDockWidget, "WorkflowStatusDock")
-        right = self.window.findChild(self.QtWidgets.QDockWidget, "LayerControlDock")
+        left = self.window.findChild(self.QtWidgets.QDockWidget, "SceneTreeDock")
         if left is not None:
-            self.window.resizeDocks([left], [240], self.QtCore.Qt.Horizontal)
-        if right is not None:
-            self.window.resizeDocks([right], [260], self.QtCore.Qt.Horizontal)
+            self.window.resizeDocks([left], [230], self.QtCore.Qt.Horizontal)
         ensure_primary_ribbon_visible(self.window, expand=True)
 
     def focus_layout(self):
-        for name in ("WorkflowStatusDock", "LayerControlDock", "OperationHistoryDock"):
+        if not self.can_change_layout():
+            return
+        for name in ("SceneTreeDock", "PathPointPropertiesDock", "WorkflowStatusDock",
+                     "OperationHistoryDock"):
             dock = self.window.findChild(self.QtWidgets.QDockWidget, name)
             if dock is not None:
                 dock.hide()
@@ -498,7 +503,7 @@ class WorkspaceUI:
         name, accepted = self.QtWidgets.QInputDialog.getText(
             self.window, tr("action.save_named_layout"), tr("ui.layout.name"))
         if accepted and name.strip():
-            self.settings.setValue("layouts/" + name.strip(), self.window.saveState())
+            self.settings.setValue("layouts/" + name.strip(), self.window.saveState(DOCK_LAYOUT_VERSION))
 
     def restore_named_layout(self):
         self.settings.beginGroup("layouts")
@@ -509,10 +514,28 @@ class WorkspaceUI:
         name, accepted = self.QtWidgets.QInputDialog.getItem(
             self.window, tr("action.restore_named_layout"), tr("ui.layout.name"),
             names, 0, False)
-        if accepted and name:
+        if accepted and name and self.can_change_layout():
             from ui_theme import ensure_primary_ribbon_visible
-            self.window.restoreState(self.settings.value("layouts/" + name))
+            self._restore_dock_state(self.settings.value("layouts/" + name))
             ensure_primary_ribbon_visible(self.window)
+
+    def _restore_dock_state(self, layout):
+        if self.window.restoreState(layout, DOCK_LAYOUT_VERSION):
+            return True
+        if not self.window.restoreState(layout, 0):
+            return False
+        for name, area, visible in (
+                ("SceneTreeDock", self.QtCore.Qt.LeftDockWidgetArea, True),
+                ("WorkflowStatusDock", self.QtCore.Qt.BottomDockWidgetArea, False),
+                ("PathPointPropertiesDock", self.QtCore.Qt.RightDockWidgetArea, False)):
+            dock = self.window.findChild(self.QtWidgets.QDockWidget, name)
+            if dock is not None:
+                dock.setFloating(False)
+                self.window.addDockWidget(area, dock)
+                dock.setVisible(visible)
+                if visible:
+                    self.window.resizeDocks([dock], [230], self.QtCore.Qt.Horizontal)
+        return True
 
     def delete_named_layout(self):
         self.settings.beginGroup("layouts")
@@ -664,6 +687,8 @@ class WorkspaceUI:
             raise
 
     def reset_config(self):
+        if not self.can_change_layout():
+            return
         for key in ("favorites", "ribbonSize", "windowGeometry", "dockState",
                     "colorScheme", "accentColor", "surfaceColor", "textColor",
                     "shortcuts", "robodk", "layouts", "localFrames", "viewportBg"):

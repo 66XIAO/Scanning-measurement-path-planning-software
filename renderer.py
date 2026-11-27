@@ -6,11 +6,14 @@ through one code-path instead of duplicating the display calls.
 
 from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
 from OCC.Core.BRep import BRep_Builder
-from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeSphere
-from OCC.Core.gp import gp_Pnt
+from OCC.Core.AIS import AIS_Point, AIS_Shape, AIS_Trihedron
+from OCC.Core.Aspect import Aspect_TOM_O_PLUS
+from OCC.Core.Geom import Geom_Axis2Placement, Geom_CartesianPoint
+from OCC.Core.Prs3d import Prs3d_PointAspect
+from OCC.Core.gp import gp_Ax2, gp_Dir, gp_Pnt
 from OCC.Core.TopoDS import TopoDS_Compound
 from OCC.Display.OCCViewer import rgb_color
-from OCC.Core.Graphic3d import Graphic3d_NOM_SATIN
+from OCC.Core.Graphic3d import Graphic3d_NOM_SATIN, Graphic3d_ZLayerId_Topmost
 from scene_style import MODEL, PATCHES, SELECTED, CENTER, CANDIDATE, OPTIMAL, PATH, SENSOR
 from OCC.Extend.TopologyUtils import TopologyExplorer
 from dataclasses import dataclass
@@ -26,6 +29,7 @@ from config import NUM_CANDIDATES_PER_FACE
 from patch_geometry import is_patch_record as is_surface_patch
 from curvature_segmentation import is_adaptive_patch
 from workers import supports_background_occ_objects
+from pose_transform import quaternion_to_rotation
 
 
 LEGACY_OCC_SAFE_RENDERING = not supports_background_occ_objects(
@@ -47,6 +51,7 @@ class LayerVisibility:
     planned_path: bool = True
     sensor_volumes: bool = True
     obb_boxes: bool = True
+    hidden_path_points: frozenset = frozenset()
 
 
 class RenderRequest:
@@ -270,14 +275,11 @@ def render_scene(display, vis, current_shape, current_faces,
                         center=face_centers[face_idx], update=False, style=local_frame_style)
                     if tri:
                         coordinate_systems.append(tri)
-        elif vis.optimal_viewpoints:
-            for vp in optimal_viewpoints:
-                display.DisplayShape(vp, color=OPTIMAL, update=False)
-
         # --- optimal viewpoints (always drawn on top when flag set) ---
         if vis.optimal_viewpoints:
-            for vp in optimal_viewpoints:
-                display.DisplayShape(vp, color=OPTIMAL, update=False)
+            for index, vp in enumerate(optimal_viewpoints):
+                if index not in vis.hidden_path_points:
+                    display.DisplayShape(vp, color=OPTIMAL, update=False)
 
         # --- sensor volumes ---
         if vis.sensor_volumes:
@@ -341,6 +343,55 @@ def _draw_path_edges(display, path, points, path_objects):
             p1, p2 = start, end
 
         edge = BRepBuilderAPI_MakeEdge(p1, p2)
+        if not edge.IsDone():
+            continue
         obj = display.DisplayShape(edge.Edge(), color=PATH, update=False)
         if obj:
             path_objects.append(obj)
+
+
+class PathPointOverlay:
+    """Keep only the selected point and its proposed pose in a separate overlay."""
+
+    def __init__(self, display):
+        self.display = display
+        self.objects = []
+
+    def clear(self):
+        for item in self.objects:
+            self.display.Context.Remove(item, False)
+        self.objects.clear()
+
+    def show(self, state, index, draft):
+        self.clear()
+        context = self.display.Context
+        if index in state.optimal_path and state.show_optimal_viewpoints and index not in state.hidden_path_points:
+            point = state.optimal_viewpoints[index] if draft is None else gp_Pnt(*draft[0])
+            ink = CANDIDATE if draft is not None else CENTER
+            marker = AIS_Point(Geom_CartesianPoint(point))
+            marker.SetMarker(Aspect_TOM_O_PLUS)
+            marker.Attributes().SetPointAspect(Prs3d_PointAspect(Aspect_TOM_O_PLUS, ink, 4.0))
+            marker.SetZLayer(Graphic3d_ZLayerId_Topmost)
+            self.objects.append(marker)
+            if draft is not None:
+                rotation = quaternion_to_rotation(draft[1])
+                frame = gp_Ax2(point, gp_Dir(*rotation[:, 2]), gp_Dir(*rotation[:, 0]))
+                axes = AIS_Trihedron(Geom_Axis2Placement(frame))
+                axes.SetSize(max(4.0, state.workpiece_coordinate_system_size * 0.3))
+                self.objects.append(axes)
+                if state.show_planned_path:
+                    route = state.optimal_path
+                    position = route.index(index)
+                    for adjacent in (position - 1, position + 1):
+                        if 0 <= adjacent < len(route):
+                            neighbor = state.optimal_viewpoints[route[adjacent]]
+                            edge = BRepBuilderAPI_MakeEdge(point, neighbor)
+                            if edge.IsDone():
+                                segment = AIS_Shape(edge.Edge())
+                                segment.SetColor(ink)
+                                segment.SetWidth(2.0)
+                                self.objects.append(segment)
+            for item in self.objects:
+                context.Display(item, False)
+                context.Deactivate(item)
+        self.display.Repaint()

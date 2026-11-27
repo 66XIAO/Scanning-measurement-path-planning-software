@@ -310,6 +310,7 @@ def _state_document(state, geometry_ids):
         },
         "path": {
             "order": [int(x) for x in state.optimal_path],
+            "hidden_points": sorted(state.hidden_path_points),
             "length": float(state.last_path_length),
             "algorithm": state.last_path_algorithm,
             "diagnostics": _json_safe(state.path_algorithm_diagnostics),
@@ -593,6 +594,12 @@ def load_workstation(path):
                                    max(state.optimal_path) >= len(state.optimal_viewpoints) or
                                    len(set(state.optimal_path)) != len(state.optimal_path)):
             raise WorkstationError("Saved path contains invalid viewpoint indices")
+        hidden = path_data.get("hidden_points", [])
+        if not isinstance(hidden, list) or any(
+                type(index) is not int or not 0 <= index < len(state.optimal_viewpoints)
+                for index in hidden):
+            raise WorkstationError("Saved path contains invalid visibility indices")
+        state.hidden_path_points = set(hidden)
 
         speed = document.get("speed_plan")
         if speed is not None:
@@ -613,7 +620,7 @@ def load_workstation(path):
         state.last_robodk_import = dict(external.get("last_robodk_import", {}))
         state.last_reachability_report = dict(external.get("last_reachability_report", {}))
         for name, value in document.get("visibility", {}).items():
-            if hasattr(state, name):
+            if name.startswith("show_") and isinstance(getattr(state, name, None), bool):
                 setattr(state, name, bool(value))
         state.workpiece_coordinate_system_size = float(
             document.get("workpiece_coordinate_system_size", 0.0))

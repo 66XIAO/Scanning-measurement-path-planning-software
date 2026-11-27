@@ -11,7 +11,7 @@ from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, 
 
 from config import NUM_CANDIDATES_PER_FACE
 from planning import point_distance
-from state import ViewpointRecord
+from state import MANUAL_VIEWPOINT, ViewpointRecord
 from viewpoints import ordered_face_candidates
 
 
@@ -238,9 +238,11 @@ def repair_unreachable_points(
             optimal_index = int(optimal_path[path_position])
             if optimal_index < 0 or optimal_index >= len(working_records):
                 continue
-            face_index = working_records[optimal_index].face_index
-            candidates = ordered_face_candidates(candidate_records, face_index, face_count, candidates_per_face)
             current_record = working_records[optimal_index]
+            if current_record.kind == MANUAL_VIEWPOINT:
+                continue
+            face_index = current_record.face_index
+            candidates = ordered_face_candidates(candidate_records, face_index, face_count, candidates_per_face)
             current_global_index = current_record.global_index
             if not candidates:
                 if path_order_index not in result.unrepaired_indices:

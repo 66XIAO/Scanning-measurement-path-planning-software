@@ -11,6 +11,7 @@ from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox
 from OCC.Core.gp import gp_Dir, gp_Pnt, gp_Vec
 
 from state import AppState, ViewpointRecord
+import workstation_io
 from surface_segmentation import SurfacePatch
 from workstation_io import (
     MANIFEST_NAME, WorkstationError, capture_workstation,
@@ -88,6 +89,25 @@ class WorkstationRoundTripTests(unittest.TestCase):
             self.assertEqual(loaded.settings["collision_detection_enabled"], True)
             self.assertEqual(loaded.view_state["scale"], 5.0)
             self.assertFalse(loaded.state.workstation_dirty)
+
+    def test_legacy_archive_defaults_to_no_individually_hidden_path_points(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = self._state(root / "model.step")
+            state.show_optimal_viewpoints = False
+            write_document = workstation_io._state_document
+
+            def legacy_document(*args, **kwargs):
+                document = write_document(*args, **kwargs)
+                document["path"].pop("hidden_points")
+                return document
+
+            with mock.patch.object(workstation_io, "_state_document", side_effect=legacy_document):
+                archive, _ = save_workstation(root / "legacy.swstation", capture_workstation(state))
+            loaded = load_workstation(archive).state
+            self.assertEqual(loaded.hidden_path_points, set())
+            self.assertFalse(loaded.show_optimal_viewpoints)
+            self.assertEqual(loaded.optimal_path, [0])
 
     def test_checksum_failure_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
