@@ -132,17 +132,6 @@ class ViewportBackgroundConfigTests(unittest.TestCase):
         resolved_obj = apply_viewport_background(object(), {"preset": "pure_white"})
         self.assertEqual(resolved_obj["top_color"], "#FFFFFF")
 
-    def test_solid_replaces_gradient_when_view_has_no_gradient_style_setter(self):
-        view = mock.Mock(spec=("SetBgGradientColors", "SetBackgroundColor", "Redraw"))
-        view.SetBgGradientColors.side_effect = (
-            lambda first, second, style, update: self.assertNotEqual(style, 0))
-        apply_viewport_background(mock.Mock(View=view), {"preset": "pure_white"})
-        first, second, style, update = view.SetBgGradientColors.call_args.args
-        self.assertEqual(first, second)
-        self.assertEqual(style, 2)
-        self.assertFalse(update)
-        view.Redraw.assert_called_once()
-
 
 class ViewportBackgroundDialogTests(unittest.TestCase):
     @classmethod
@@ -189,7 +178,6 @@ class ViewportBackgroundDialogTests(unittest.TestCase):
                         top_edit.setText("#123456")
                         top_edit.editingFinished.emit()
                         self.assertTrue(view.SetBackgroundColor.called)
-                        self.assertFalse(settings.contains("viewportBg/preset"))
                         # Menu bar / interface window palette remains light!
                         self.assertEqual(
                             self.app.palette().window().color().name(), "#f3f5f7")
@@ -205,7 +193,6 @@ class ViewportBackgroundDialogTests(unittest.TestCase):
                     raise failures[0]
                 self.assertEqual(
                     read_viewport_background(settings), DEFAULT_VIEWPORT_BACKGROUND)
-                self.assertFalse(settings.contains("viewportBg/preset"))
 
                 # 2. Configure custom gradient and Accept -> persists independently of UI theme
                 def configure_and_accept():

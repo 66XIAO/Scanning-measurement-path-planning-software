@@ -259,15 +259,6 @@ class WorkspaceUI:
             apply_application_theme(self.QtCore, self.QtGui, self.QtWidgets, self.window)
             viewport_editor.on_interface_scheme_changed()
 
-        def restore_preview():
-            for key, value in original.items():
-                if value:
-                    self.settings.setValue(key, value)
-                else:
-                    self.settings.remove(key)
-            apply_application_theme(self.QtCore, self.QtGui, self.QtWidgets, self.window)
-            viewport_editor.restore()
-
         preset.currentIndexChanged.connect(preview)
         for key in keys[1:]:
             line = self.QtWidgets.QLineEdit(str(original[key] or ""), dialog)
@@ -293,26 +284,36 @@ class WorkspaceUI:
         viewport_editor.attach_buttons(buttons, preset, colors, preview)
         layout.addWidget(buttons)
         accepted = (getattr(dialog, "exec", None) or getattr(dialog, "exec_"))() == self.QtWidgets.QDialog.Accepted
-        committed = False
-        try:
-            if accepted:
-                for entry in colors.values():
-                    value = entry.text().strip()
-                    if value and not self.QtGui.QColor(value).isValid():
-                        raise ValueError(tr("ui.color.invalid"))
-                try:
-                    viewport_editor.save()
-                except ValueError as exc:
-                    raise ValueError(tr("ui.color.invalid")) from exc
-                committed = True
-                preview()
-        finally:
-            if not committed:
-                restore_preview()
+        if accepted:
+            for entry in colors.values():
+                value = entry.text().strip()
+                if value and not self.QtGui.QColor(value).isValid():
+                    for key, previous in original.items():
+                        if previous:
+                            self.settings.setValue(key, previous)
+                        else:
+                            self.settings.remove(key)
+                    apply_application_theme(self.QtCore, self.QtGui,
+                                            self.QtWidgets, self.window)
+                    viewport_editor.restore()
+                    raise ValueError(tr("ui.color.invalid"))
+            viewport_editor.validate_or_restore(
+                original,
+                lambda: apply_application_theme(
+                    self.QtCore, self.QtGui, self.QtWidgets, self.window))
+            preview()
+        else:
+            for key, value in original.items():
+                if value:
+                    self.settings.setValue(key, value)
+                else:
+                    self.settings.remove(key)
+            apply_application_theme(self.QtCore, self.QtGui, self.QtWidgets, self.window)
+            viewport_editor.restore()
 
     def _pick_color(self, field, preview):
         color = self.QtWidgets.QColorDialog.getColor(self.QtGui.QColor(field.text()),
-                                                     field.window())
+                                                     self.window)
         if color.isValid():
             field.setText(color.name())
             preview()
@@ -575,8 +576,7 @@ class WorkspaceUI:
         shortcuts = data.get("shortcuts", {})
         robodk = data.get("robodk", {})
         local_frames = normalize_local_frame_style(data.get("localFrames", {}))
-        viewport_bg = (normalize_viewport_background(data["viewportBackground"])
-                       if "viewportBackground" in data else None)
+        viewport_bg = normalize_viewport_background(data.get("viewportBackground", {}))
         if (size not in ("compact", "standard", "large") or
                 scheme not in ("light", "dark", "high_contrast") or
                 not isinstance(keys, list) or not isinstance(colors, dict) or
@@ -629,9 +629,8 @@ class WorkspaceUI:
                         if key in robodk})
         changes.update({"localFrames/" + key: value
                         for key, value in local_frames.items()})
-        if viewport_bg is not None:
-            changes.update({"viewportBg/" + key: value
-                            for key, value in viewport_bg.items()})
+        changes.update({"viewportBg/" + key: value
+                        for key, value in viewport_bg.items()})
         old = {key: self.settings.value(key) for key in changes}
         old_shortcuts = {key: action.shortcut() for key, action in self.actions.items()}
         old_size = str(self.settings.value("ribbonSize", "standard"))
@@ -642,8 +641,7 @@ class WorkspaceUI:
             for key, sequence in known_shortcuts.items():
                 self.actions[key].setShortcut(self.QtGui.QKeySequence(sequence))
             apply_application_theme(self.QtCore, self.QtGui, self.QtWidgets, self.window)
-            apply_viewport_background(
-                self.display, read_viewport_background(self.settings), color_scheme=scheme)
+            apply_viewport_background(self.display, viewport_bg, color_scheme=scheme)
             self.refresh_favorites()
             if self.redraw_scene:
                 self.redraw_scene()

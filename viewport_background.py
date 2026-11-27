@@ -243,17 +243,23 @@ def apply_viewport_background(display, config=None, color_scheme="light", redraw
     top = _occ_color(resolved["top_color"])
     bottom = _occ_color(resolved["bottom_color"])
     if resolved["kind"] == "solid":
+        none_style = _gradient_fill_method("none")
         try:
-            view.SetBgGradientStyle(_gradient_fill_method("none"), False)
+            view.SetBgGradientStyle(none_style, False)
+        except (AttributeError, TypeError):
+            try:
+                view.SetBgGradientColors(top, top, none_style, False)
+            except (AttributeError, TypeError):
+                pass
+        try:
             view.SetBackgroundColor(top)
         except (AttributeError, TypeError):
             try:
-                view.SetBgGradientColors(top, top, _gradient_fill_method("vertical"), False)
+                view.SetBgGradientColors(
+                    top, top, _gradient_fill_method("vertical"), False
+                )
             except (AttributeError, TypeError):
-                try:
-                    view.SetBackgroundColor(top)
-                except (AttributeError, TypeError):
-                    pass
+                pass
     else:
         fill_method = _gradient_fill_method(resolved["gradient_direction"])
         try:
@@ -371,11 +377,11 @@ class ViewportBackgroundEditor:
     def sync_controls(self):
         mode = str(self.vp_preset.currentData() or "default")
         scheme = str(self.scheme_getter() or "light")
-        resolved = resolve_viewport_background(
-            {**self.state, "preset": mode}, color_scheme=scheme)
-        is_solid = resolved["kind"] == "solid"
+        is_solid = mode in ("pure_white", "pure_black", "custom_solid")
         self.vp_top_label.setText(tr(
             "ui.viewport_bg.solid_color" if is_solid else "ui.viewport_bg.top_color"))
+        resolved = resolve_viewport_background(
+            {**self.state, "preset": mode}, color_scheme=scheme)
         for widget in (self.vp_top, self.vp_bottom, self.vp_direction):
             widget.blockSignals(True)
         try:
@@ -407,8 +413,8 @@ class ViewportBackgroundEditor:
                 self.vp_top.setReadOnly(True)
                 self.vp_top.setEnabled(True)
                 self.vp_bottom.setReadOnly(True)
-                self.vp_bottom.setEnabled(not is_solid)
-                self.vp_bottom_choose.setEnabled(not is_solid)
+                self.vp_bottom.setEnabled(resolved["kind"] == "gradient")
+                self.vp_bottom_choose.setEnabled(True)
                 self.vp_direction.setEnabled(False)
         finally:
             for widget in (self.vp_top, self.vp_bottom, self.vp_direction):
@@ -452,11 +458,12 @@ class ViewportBackgroundEditor:
         self._set_swatch(self.vp_top_swatch, self.vp_top.text(), resolved["top_color"])
         self._set_swatch(
             self.vp_bottom_swatch, self.vp_bottom.text(), resolved["bottom_color"])
+        write_viewport_background(self.settings, self.state)
         apply_viewport_background(self.display, self.state, color_scheme=scheme)
 
     def _pick_top_color(self):
         picked = self.QtWidgets.QColorDialog.getColor(
-            self.QtGui.QColor(self.vp_top.text()), self.dialog)
+            self.QtGui.QColor(self.vp_top.text()), self.dialog.parentWidget())
         if not picked.isValid():
             return
         hex_name = picked.name().upper()
@@ -485,7 +492,7 @@ class ViewportBackgroundEditor:
 
     def _pick_bottom_color(self):
         picked = self.QtWidgets.QColorDialog.getColor(
-            self.QtGui.QColor(self.vp_bottom.text()), self.dialog)
+            self.QtGui.QColor(self.vp_bottom.text()), self.dialog.parentWidget())
         if not picked.isValid():
             return
         hex_name = picked.name().upper()
@@ -535,17 +542,27 @@ class ViewportBackgroundEditor:
             restore_btn.clicked.connect(restore_defaults)
 
     def restore(self):
+        write_viewport_background(self.settings, self.original)
         orig_scheme = str(self.settings.value("colorScheme", "") or "light")
         apply_viewport_background(
             self.display, self.original, color_scheme=orig_scheme)
 
-    def save(self):
+    def validate_or_restore(self, original_interface, reapply_theme):
         mode = str(self.vp_preset.currentData() or "default")
-        values = {**self.state, "preset": mode}
-        if mode == "custom_solid":
-            values["solid_color"] = normalize_hex_color(self.vp_top.text())
-        elif mode == "custom_gradient":
-            values["top_color"] = normalize_hex_color(self.vp_top.text())
-            values["bottom_color"] = normalize_hex_color(self.vp_bottom.text())
-            values["gradient_direction"] = self.vp_direction.currentData()
-        self.state = write_viewport_background(self.settings, values)
+        try:
+            if mode == "custom_solid":
+                self.state["solid_color"] = normalize_hex_color(self.vp_top.text())
+            elif mode == "custom_gradient":
+                self.state["top_color"] = normalize_hex_color(self.vp_top.text())
+                self.state["bottom_color"] = normalize_hex_color(self.vp_bottom.text())
+                self.state["gradient_direction"] = str(
+                    self.vp_direction.currentData() or "vertical")
+        except ValueError:
+            for key, previous in original_interface.items():
+                if previous:
+                    self.settings.setValue(key, previous)
+                else:
+                    self.settings.remove(key)
+            reapply_theme()
+            self.restore()
+            raise ValueError(tr("ui.color.invalid"))
