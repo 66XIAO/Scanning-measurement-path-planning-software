@@ -9,6 +9,8 @@
 - `main.py`：界面初始化与业务流程；`state.py`：应用状态和下游结果失效管理。
 - `ui_scene.py`：场景树、显示状态与路径点属性编辑；`path_point_edit.py`：固定轴 XYZ
   姿态转换及路径点位姿校验与写入。实时草稿由 `renderer.PathPointOverlay` 单独绘制。
+- `ui_view_cube.py`：三维视口右下角的前视、右视、俯视按钮，复用功能区的视图命令。
+  OCC 的方向标放在视口左下角，立方体属于 Qt 界面层。
 - `ui_theme.py`：全局主题与命令区。应用调色板和样式表共用配色，覆盖弹出列表、输入框、
   选中项、表格和停靠面板。小箭头、勾选标记和停靠按钮由 Qt 绘制并随 QApplication 缓存。
 - `cad_io.py`：STEP / IGES 读取；`geometry.py`：几何工具、等参数线分割及分割策略入口。

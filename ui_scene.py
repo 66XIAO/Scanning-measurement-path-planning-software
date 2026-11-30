@@ -2,13 +2,19 @@
 
 from i18n import tr
 from path_point_edit import fixed_xyz_angles, fixed_xyz_quaternion, path_point_pose
+from ui_theme import load_icon
 
 
 LAYER_GROUPS = (
-    ("workpiece", ("model", "workpiece_coordinate_system")),
-    ("scan", ("face_centers", "normal_lines", "all_viewpoints", "obb_boxes")),
-    ("results", ("optimal_viewpoints", "planned_path", "sensor_volumes")),
+    ("workpiece", "bounding-box", ("model", "workpiece_coordinate_system")),
+    ("scan", "layers", ("face_centers", "normal_lines", "all_viewpoints", "obb_boxes")),
+    ("results", "path", ("optimal_viewpoints", "planned_path", "sensor_volumes")),
 )
+LAYER_ICONS = {
+    "model": "bounding-box", "workpiece_coordinate_system": "axes", "face_centers": "centers",
+    "normal_lines": "normals", "all_viewpoints": "viewpoints", "obb_boxes": "bounding-box",
+    "optimal_viewpoints": "optimize", "planned_path": "path", "sensor_volumes": "sensor",
+}
 
 
 def available_layers(state):
@@ -51,16 +57,13 @@ class PathPointEditor:
         self.dock.setObjectName("PathPointPropertiesDock")
         self.dock.setAllowedAreas(core.Qt.RightDockWidgetArea)
         panel = widgets.QWidget(self.dock)
+        panel.setObjectName("PathPointForm")
         panel.setMinimumWidth(294)
         layout = widgets.QVBoxLayout(panel)
         layout.setContentsMargins(10, 10, 10, 10)
-        self.title = widgets.QLabel(panel)
-        font = self.title.font()
-        font.setBold(True)
-        self.title.setFont(font)
         self.reference = widgets.QLabel(panel)
+        self.reference.setObjectName("PathPointReference")
         self.reference.setWordWrap(True)
-        layout.addWidget(self.title)
         layout.addWidget(self.reference)
         self.groups = []
         self.steps = []
@@ -96,21 +99,27 @@ class PathPointEditor:
                 self.fields.append(field)
             step_label = widgets.QLabel(box)
             self.step_labels.append(step_label)
-            grid.addWidget(step_label, 2, 0, 1, 2)
-            grid.addWidget(step, 2, 2)
+            grid.addWidget(step_label, 2, 0)
+            grid.addWidget(step, 2, 1, 1, 2)
             step.currentIndexChanged.connect(lambda _, group=offset: self._update_step(group))
             layout.addWidget(box)
         self.message = widgets.QLabel(panel)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
+        layout.addStretch()
+        line = widgets.QFrame(panel)
+        line.setObjectName("PathPointFooterDivider")
+        line.setFrameShape(widgets.QFrame.HLine)
+        layout.addWidget(line)
         buttons = widgets.QDialogButtonBox(widgets.QDialogButtonBox.Reset | widgets.QDialogButtonBox.Apply)
         self.reset_button = buttons.button(widgets.QDialogButtonBox.Reset)
         self.apply_button = buttons.button(widgets.QDialogButtonBox.Apply)
         self.apply_button.setObjectName("ApplyPathPoint")
         self.reset_button.clicked.connect(self.reset)
         self.apply_button.clicked.connect(self.apply)
+        self.reset_button.setMinimumWidth(88)
+        self.apply_button.setMinimumWidth(88)
         layout.addWidget(buttons)
-        layout.addStretch()
         self.dock.setWidget(panel)
         window.addDockWidget(core.Qt.RightDockWidgetArea, self.dock)
         self.timer = core.QTimer(panel)
@@ -127,8 +136,7 @@ class PathPointEditor:
             field.setSingleStep(self.steps[group].currentData())
 
     def retranslate(self):
-        self.dock.setWindowTitle(tr("scene.properties"))
-        self.title.setText(self.label)
+        self._update_title()
         self.reference.setText(tr("scene.pose.frame"))
         self.groups[0].setTitle(tr("scene.pose.position"))
         self.groups[1].setTitle(tr("scene.pose.orientation"))
@@ -138,17 +146,21 @@ class PathPointEditor:
         self.apply_button.setText(tr("scene.pose.apply"))
         self._update_controls()
 
+    def _update_title(self):
+        self.dock.setWindowTitle(tr("scene.properties.point", point=self.label) if self.label else
+                                 tr("scene.properties"))
+
     def load(self, token, label, pose):
         self.token = token
         self.label = label
-        self.title.setText(label)
+        self._update_title()
         self.baseline = pose
         self.reset()
 
     def clear(self):
         self.token = self.baseline = self.displayed = None
         self.label = ""
-        self.title.clear()
+        self._update_title()
         for field in self.fields:
             previous = field.blockSignals(True)
             field.clear()
@@ -280,6 +292,27 @@ class SceneTree:
         self.selected = None
 
         class Tree(widgets.QTreeWidget):
+            def drawBranches(tree, painter, rect, index):
+                super().drawBranches(painter, rect, index)
+                indentation = tree.indentation()
+                x = rect.right() - indentation // 2
+                painter.save()
+                painter.setPen(tree.palette().color(gui.QPalette.Midlight))
+                parent = index.parent()
+                item = tree.itemFromIndex(index)
+                if parent.isValid() and not item.childCount():
+                    center = rect.center().y()
+                    painter.drawLine(x, rect.top(), x, center)
+                    painter.drawLine(x, center, rect.right(), center)
+                    if index.row() + 1 < tree.model().rowCount(parent):
+                        painter.drawLine(x, center, x, rect.bottom())
+                while parent.parent().isValid():
+                    x -= indentation
+                    if parent.row() + 1 < tree.model().rowCount(parent.parent()):
+                        painter.drawLine(x, rect.top(), x, rect.bottom())
+                    parent = parent.parent()
+                painter.restore()
+
             def _eye_hit(tree, event):
                 return event.button() == core.Qt.LeftButton and tree.columnAt(event.pos().x()) == 1
 
@@ -313,10 +346,11 @@ class SceneTree:
                     return
                 painter.save()
                 painter.setRenderHint(gui.QPainter.Antialiasing)
+                hidden = visibility in ("hidden", "group_hidden")
                 role = (gui.QPalette.HighlightedText if option.state & widgets.QStyle.State_Selected else
-                        gui.QPalette.Text)
+                        gui.QPalette.Text if hidden else gui.QPalette.Link)
                 color = option.palette.color(role)
-                if visibility in ("hidden", "group_hidden"):
+                if hidden:
                     color.setAlpha(165)
                 painter.setPen(gui.QPen(color, 1.35))
                 painter.translate(option.rect.center())
@@ -325,7 +359,7 @@ class SceneTree:
                 outline.cubicTo(4, 6, -4, 6, -8, 0)
                 painter.drawPath(outline)
                 painter.drawEllipse(core.QPointF(0, 0), 1.8, 1.8)
-                if visibility in ("hidden", "group_hidden"):
+                if hidden:
                     painter.drawLine(core.QPointF(-7, 5), core.QPointF(7, -5))
                 elif visibility == "mixed":
                     painter.drawLine(core.QPointF(-4, 6), core.QPointF(4, 6))
@@ -342,23 +376,30 @@ class SceneTree:
         self.search = widgets.QLineEdit(panel)
         self.search.setObjectName("SceneTreeSearch")
         self.search.setClearButtonEnabled(True)
+        self.search.addAction(load_icon(gui, "search"), widgets.QLineEdit.LeadingPosition)
         self.visible_filter = widgets.QToolButton(panel)
         self.visible_filter.setObjectName("SceneTreeVisibleOnly")
         self.visible_filter.setCheckable(True)
+        self.visible_filter.setIcon(load_icon(gui, "filter"))
+        self.visible_filter.setIconSize(core.QSize(17, 17))
+        self.visible_filter.setFixedWidth(30)
         tools.addWidget(self.search, 1)
         tools.addWidget(self.visible_filter)
         layout.addLayout(tools)
         self.tree = Tree(panel)
         self.tree.setObjectName("SceneTree")
         self.tree.setColumnCount(2)
-        self.tree.setHeaderHidden(True)
+        self.tree.setIndentation(15)
+        self.tree.setIconSize(core.QSize(16, 16))
         self.tree.setUniformRowHeights(True)
         self.tree.setContextMenuPolicy(core.Qt.CustomContextMenu)
         header = self.tree.header()
+        header.setObjectName("SceneTreeColumns")
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, widgets.QHeaderView.Stretch)
         header.setSectionResizeMode(1, widgets.QHeaderView.Fixed)
-        header.resizeSection(1, 29)
+        header.resizeSection(1, 52)
+        self.tree.headerItem().setTextAlignment(1, core.Qt.AlignCenter)
         self.tree.setItemDelegateForColumn(1, EyeDelegate(self.tree))
         layout.addWidget(self.tree)
         self.empty = widgets.QLabel(panel)
@@ -369,17 +410,26 @@ class SceneTree:
         self.editor = PathPointEditor(core, widgets, window, apply_pose, self.refresh_overlay, is_busy)
 
         self.root = widgets.QTreeWidgetItem(self.tree)
+        self.root.setIcon(0, load_icon(gui, "workstation-new"))
         self.root.setExpanded(True)
         self.groups = {}
         self.layers = {}
         self.points = {}
-        for group, layers in LAYER_GROUPS:
+        self.point_icon = load_icon(gui, "path-point")
+        self.optimal_icon = load_icon(gui, LAYER_ICONS["optimal_viewpoints"])
+        for group, icon, layers in LAYER_GROUPS:
             parent = widgets.QTreeWidgetItem(self.root)
             parent.setExpanded(True)
+            parent.setIcon(0, load_icon(gui, icon))
+            font = parent.font(0)
+            font.setBold(True)
+            parent.setFont(0, font)
             self.groups[group] = parent
             for name in layers:
                 item = widgets.QTreeWidgetItem(parent)
                 item.setData(0, core.Qt.UserRole, name)
+                icon = self.optimal_icon if name == "optimal_viewpoints" else load_icon(gui, LAYER_ICONS[name])
+                item.setIcon(0, icon)
                 self.layers[name] = item
 
         self.search.textChanged.connect(self._filter)
@@ -393,7 +443,9 @@ class SceneTree:
         self.dock.setWindowTitle(tr("scene.title"))
         self.search.setPlaceholderText(tr("scene.search"))
         self.search.setAccessibleName(tr("scene.search"))
-        self.visible_filter.setText(tr("scene.visible_only"))
+        self.visible_filter.setToolTip(tr("scene.visible_only"))
+        self.visible_filter.setAccessibleName(tr("scene.visible_only"))
+        self.tree.setHeaderLabels([tr("scene.columns.name"), tr("scene.columns.visible")])
         self.empty.setText(tr("scene.no_matches"))
         self.root.setText(0, tr("scene.root"))
         for name, item in self.groups.items():
@@ -431,9 +483,11 @@ class SceneTree:
                 self.points.clear()
                 parent.setText(0, tr("scene.path_points", count=len(route)) if route else
                                tr("layer.short.optimal_viewpoints"))
+                parent.setIcon(0, self.point_icon if route else self.optimal_icon)
                 for order, index in enumerate(route, 1):
                     item = self.widgets.QTreeWidgetItem(parent, ["P{:03d}".format(order)])
                     item.setData(0, self.qt.UserRole, index)
+                    item.setIcon(0, self.point_icon)
                     self.points[index] = item
                 parent.setExpanded(was_expanded)
                 self.tree.setCurrentItem(self.points.get(self.selected))

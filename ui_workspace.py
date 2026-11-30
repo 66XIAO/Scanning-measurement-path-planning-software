@@ -16,6 +16,7 @@ from viewport_background import (DEFAULT_VIEWPORT_BACKGROUND,
 
 CONFIG_VERSION = 1
 DOCK_LAYOUT_VERSION = 1
+SCENE_TREE_DOCK_WIDTH = 246
 DEFAULT_FAVORITES = ["action.import_model", "action.save_workstation",
                      "action.segment_faces", "action.filter_optimal_viewpoints"]
 
@@ -46,6 +47,7 @@ class WorkspaceUI:
         self.favorites_button = None
         self.redraw_scene = None
         self.can_change_layout = lambda: True
+        self.view_cube = None
         # Qt5 exposes QShortcut in QtWidgets; Qt6 moved it to QtGui.
         # Resolve lazily: a getattr default would evaluate QtWidgets.QShortcut
         # even when the Qt6 class is available.
@@ -435,6 +437,8 @@ class WorkspaceUI:
             if path:
                 self.display.View.Dump(path)
         self.display.Repaint()
+        if self.view_cube is not None:
+            self.view_cube.sync_orientation()
 
     def remember_default_layout(self):
         from ui_theme import ensure_primary_ribbon_visible
@@ -481,7 +485,7 @@ class WorkspaceUI:
             dock.setVisible(visible)
         left = self.window.findChild(self.QtWidgets.QDockWidget, "SceneTreeDock")
         if left is not None:
-            self.window.resizeDocks([left], [230], self.QtCore.Qt.Horizontal)
+            self.window.resizeDocks([left], [SCENE_TREE_DOCK_WIDTH], self.QtCore.Qt.Horizontal)
         ensure_primary_ribbon_visible(self.window, expand=True)
 
     def focus_layout(self):
@@ -534,7 +538,7 @@ class WorkspaceUI:
                 self.window.addDockWidget(area, dock)
                 dock.setVisible(visible)
                 if visible:
-                    self.window.resizeDocks([dock], [230], self.QtCore.Qt.Horizontal)
+                    self.window.resizeDocks([dock], [SCENE_TREE_DOCK_WIDTH], self.QtCore.Qt.Horizontal)
         return True
 
     def delete_named_layout(self):

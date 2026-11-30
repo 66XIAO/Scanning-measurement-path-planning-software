@@ -230,6 +230,7 @@ def _theme_colors(QtGui, settings):
             ("selection_text", ("selection",))):
         colors[role] = _visible_ink(QtGui, colors["text"], *(colors[surface] for surface in surfaces))
     colors["link"] = _visible_ink(QtGui, colors["accent"], colors["base"])
+    colors["accent_button_text"] = _visible_ink(QtGui, "#FFFFFF", colors["accent"])
     colors["focus"] = _visible_ink(QtGui, colors["accent"], colors["base"], minimum=3)
     colors["indicator_border"] = _visible_ink(
         QtGui, colors["border"], colors["window"], colors["panel"], minimum=3)
@@ -343,6 +344,11 @@ APPLICATION_STYLE = Template("""
     QToolButton:hover { background: $button; color: $button_text; border-color: $focus; }
     QToolButton:pressed, QToolButton:checked { background: $pressed; color: $button_text; }
     QToolButton:disabled { color: $window_disabled; }
+    QToolButton#SceneTreeVisibleOnly {
+        background: $base; border: 1px solid $border; border-radius: 4px; padding: 4px;
+    }
+    QToolButton#SceneTreeVisibleOnly:hover { border-color: $focus; }
+    QToolButton#SceneTreeVisibleOnly:checked { background: $selection; border-color: $focus; }
     QToolButton[workflowCard="true"] {
         background: $panel; color: $window_text;
         border: 1px solid $divider; border-radius: 6px; padding: 6px;
@@ -383,6 +389,9 @@ APPLICATION_STYLE = Template("""
     }
     QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled { color: $base_disabled; }
     QAbstractItemView { alternate-background-color: $alternate; }
+    QTreeWidget#SceneTree { show-decoration-selected: 1; border-color: $divider; }
+    QTreeWidget#SceneTree::item { min-height: 21px; padding: 1px 0; }
+    QHeaderView#SceneTreeColumns::section { padding: 4px 5px; }
     QTableView { gridline-color: $divider; }
     QHeaderView { background: $raised; }
     QHeaderView::section, QTableCornerButton::section {
@@ -431,7 +440,14 @@ APPLICATION_STYLE = Template("""
     QPushButton:hover, QPushButton:pressed { background: $pressed; }
     QPushButton:default, QPushButton:focus { border-color: $focus; }
     QPushButton:disabled { color: $button_disabled; }
-    QPushButton#ApplyPathPoint:enabled { background: $selection; color: $selection_text; }
+    QLabel#PathPointReference {
+        background: $dock_title; color: $window_text; border-radius: 4px; padding: 6px 8px;
+    }
+    QFrame#PathPointFooterDivider { background: $divider; border: 0; max-height: 1px; }
+    QPushButton#ApplyPathPoint:enabled {
+        background: $accent; color: $accent_button_text; border-color: $accent;
+    }
+    QPushButton#ApplyPathPoint:focus, QPushButton#ApplyPathPoint:hover { border-color: $window_text; }
     QStatusBar { background: $raised; color: $raised_text; border-top: 1px solid $divider; }
     QToolTip { background: $base; color: $base_text; border: 1px solid $border; }
 """)

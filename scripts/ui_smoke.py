@@ -74,6 +74,11 @@ def main_smoke():
     app.processEvents()
     assert primary_toolbar.isVisible(), "Default layout hid the main Ribbon"
     scene = main._scene_tree
+    view_cube = main._workspace_ui.view_cube
+    assert view_cube.isVisible()
+    assert scene.tree.header().isVisible()
+    assert not scene.root.icon(0).isNull()
+    assert not scene.visible_filter.icon().isNull()
     workflow = window.findChild(main.QtWidgets.QDockWidget, "WorkflowStatusDock")
     assert scene.dock.isVisible() and not workflow.isVisible()
     assert not scene.editor.dock.isVisible()
@@ -136,6 +141,16 @@ def main_smoke():
     main.import_model_from_path(str(model))
     wait_for_tasks()
     assert main.state.current_shape is not None
+    directions = {"front": (0, 1, 0), "right": (-1, 0, 0), "top": (0, 0, -1)}
+    for name, expected in directions.items():
+        face = view_cube.faces[name]
+        assert view_cube.childAt(face.pos() + face.text_center) is face
+        QTest.mouseClick(face, main.QtCore.Qt.LeftButton, pos=face.text_center)
+        direction = main.display.View.Camera().Direction()
+        assert all(abs(a - b) < 1e-6 for a, b in zip(direction.Coord(), expected)), name
+        assert face.isChecked()
+    main._workspace_ui.view("iso")
+    assert not any(face.isChecked() for face in view_cube.faces.values())
     shape = main.state.current_shape
     assert ribbon is not None and ribbon.count() == 7
     assert window.menuBar().isHidden()
@@ -477,6 +492,9 @@ def main_smoke():
     ribbon.setCurrentIndex(1)
     window.resize(1366, 768)
     app.processEvents()
+    assert view_cube.x() + view_cube.width() == canvas.width() - 12
+    assert view_cube.y() + view_cube.height() == canvas.height() - 12
+    assert not scene.points[edited_index].icon(0).isNull()
     for field in editor.fields:
         line = field.lineEdit()
         assert line.width() >= line.fontMetrics().horizontalAdvance(field.text()) + 4, (
@@ -490,15 +508,28 @@ def main_smoke():
         try:
             painter.drawPixmap(main.QtCore.QRect(canvas.mapTo(window, main.QtCore.QPoint()), canvas.size()),
                                main.QtGui.QPixmap(str(viewport)))
+            cube_origin = view_cube.mapTo(window, main.QtCore.QPoint())
+            painter.setClipRegion(view_cube.mask().translated(cube_origin))
+            painter.drawPixmap(cube_origin, view_cube.grab())
         finally:
             painter.end()
         assert frame.save(str(output / (name + ".png")))
 
     main.switch_to_chinese()
     assert scene.dock.windowTitle() == "场景树"
+    assert scene.tree.headerItem().text(1) == "可见"
+    assert scene.layers["all_viewpoints"].text(0) == "候选视点"
+    assert scene.layers["obb_boxes"].text(0) == "包围盒"
+    assert view_cube.faces["top"].text() == "上"
+    assert editor.dock.windowTitle() == "路径点 P001"
+    editor.fields[5].stepUp()
+    QTest.qWait(80)
+    assert editor.apply_button.isEnabled()
     capture_scene("scene_tree_pose_zh")
     main.switch_to_english()
+    assert view_cube.faces["front"].text() == "Front"
     capture_scene("scene_tree_pose_en")
+    editor.reset()
     main._set_path_point_visibility(edited_index, False)
     saved_abc_path = list(main.state.optimal_path)
     saved_abc_length = main.state.last_path_length

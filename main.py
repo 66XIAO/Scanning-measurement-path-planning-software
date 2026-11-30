@@ -93,8 +93,9 @@ from scene_style import ERROR, configure_viewer
 from workstation_io import (
     capture_workstation, load_workstation, save_workstation,
 )
-from ui_workspace import WorkspaceUI
+from ui_workspace import SCENE_TREE_DOCK_WIDTH, WorkspaceUI
 from ui_scene import SceneTree, available_layers
+from ui_view_cube import create_view_cube
 from path_point_edit import apply_path_point_pose, open_path_length, point_coordinates
 from local_frame_style import read_local_frame_style
 
@@ -373,6 +374,8 @@ def _retranslate_main_ui(_locale=None):
     if _scene_tree is not None:
         _scene_tree.retranslate()
     if _workspace_ui is not None:
+        if _workspace_ui.view_cube is not None:
+            _workspace_ui.view_cube.retranslate()
         _workspace_ui.refresh_favorites()
         if _workspace_ui.search is not None:
             _workspace_ui.search.setPlaceholderText(tr("ui.search.placeholder"))
@@ -617,6 +620,8 @@ def _restore_view_state(view_state):
         if "scale" in view_state:
             camera.SetScale(float(view_state["scale"]))
         display.Repaint()
+        if _workspace_ui is not None and _workspace_ui.view_cube is not None:
+            _workspace_ui.view_cube.sync_orientation()
     except Exception as exc:
         print("View restoration warning: {}".format(exc))
 
@@ -2711,13 +2716,19 @@ def run():
     _sync_scene_tree()
     create_workflow_panel_ui()
     window.findChild(QtWidgets.QDockWidget, "WorkflowStatusDock").hide()
-    window.resizeDocks([_scene_tree.dock], [230], QtCore.Qt.Horizontal)
+    window.resizeDocks([_scene_tree.dock], [SCENE_TREE_DOCK_WIDTH], QtCore.Qt.Horizontal)
     create_operation_panel_ui()
     if not _workspace_ui.settings.contains("dockState"):
         get_main_window().findChild(QtWidgets.QDockWidget,
                                     "OperationHistoryDock").hide()
     _workspace_ui.remember_default_layout()
     _scene_tree.editor.dock.hide()
+    viewer = getattr(window, "canva", None)
+    if viewer is not None:
+        _workspace_ui.view_cube = create_view_cube(
+            QtCore, QtGui, QtWidgets, viewer,
+            {name: actions_by_key["action.view_" + name] for name in ("top", "front", "right")},
+            lambda: display.View.Camera().Direction())
     for key, dock_name in (("action.create_workflow_panel", "WorkflowStatusDock"),
                            ("action.create_layer_panel", "SceneTreeDock"),
                            ("action.create_operation_panel", "OperationHistoryDock")):
@@ -2733,8 +2744,6 @@ def run():
     _update_window_title()
 
     # Accept one local STEP/IGES model or .swstation on the 3D canvas.
-    window = get_main_window()
-    viewer = getattr(window, "canva", None) if window is not None else None
     if viewer is not None:
         install_model_drop_support(
             QtCore, viewer, open_dropped_file,

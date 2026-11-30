@@ -271,11 +271,11 @@ def apply_viewport_background(display, config=None, color_scheme="light", redraw
                 pass
 
     try:
-        from OCC.Core.Aspect import Aspect_TOTP_RIGHT_LOWER
+        from OCC.Core.Aspect import Aspect_TOTP_LEFT_LOWER
         from OCC.Core.V3d import V3d_ZBUFFER
         triedron_ink = _occ_color(resolved["triedron_color"])
         view.TriedronDisplay(
-            Aspect_TOTP_RIGHT_LOWER, triedron_ink, 0.1, V3d_ZBUFFER
+            Aspect_TOTP_LEFT_LOWER, triedron_ink, 0.1, V3d_ZBUFFER
         )
     except (ImportError, AttributeError, TypeError):
         pass
