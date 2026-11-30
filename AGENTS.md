@@ -63,7 +63,7 @@ Windows Qt 5 的离屏插件若没有加载字体，运行这些像素测试时�
   普通模式约 ±5%，精确模式必须恰好 N；每个原始面独立连通部分至少保留一个区域。
   操作方式及参数见 `docs/user/CURVATURE_SEGMENTATION.md`；真实模型验证脚本为
   `scripts/validate_curvature_segmentation.py`，输出保存在 Git 忽略的 `diagnostics/curvature_adaptive/`。
-- 含 `AdaptivePatch` 的工作站使用格式版本 2；加载器兼容版本 1、2。原有结果继续写版本 1。
+- 工作站加载器兼容格式 1、2、3。采样点、可调视点参数或候选批次写格式 3，只有旧数据时沿用原格式。
 - 自适应区域边界的 compound / AIS 对象由 viewer 缓存并复用；更换区域集合时移除旧对象。
   `EraseAll` 只隐藏对象，不要在每次重绘时重新创建大量边界边。
 - 本机测试需按 `config/local_environment.ps1` 的已有环境加载 `runtime_environment.configure_runtime()`，
@@ -71,6 +71,21 @@ Windows Qt 5 的离屏插件若没有加载字体，运行这些像素测试时�
 - 当前名义设备配置为 300 mm 基准距、310×350 mm 扫描区域、250 mm 景深；
   景深对称分配和参考截面随距离成比例是建模假设。U/V 首次默认 3×3，
   旧 U/V 窗口无预览；原 9×11 计算及结果留在历史记录，不覆盖已保存设置。
+
+## 候选视点生成约定
+
+- `viewpoint_sampling.py` 在裁剪曲面上求面中心和同点法向。评分采用九个按面中心局部 X/Y
+  近似等面积分布的曲面点。网格和曲率分割在区域三角网可用时保存这九点。
+- `viewpoints.py` 用工作站参数生成每片一个中心视点及均匀分布的倾斜视点，默认 6 个、
+  天顶角 10°、起始方位 0°。所有视点距代表点 300 mm，局部 +Z 指向代表点。
+  筛选累加九项工作距离绝对偏差。同分优先中心视点。下游按 `ViewpointRecord.face_index` 和
+  `candidate_index` 识别来源，候选重生成成功后才替换批次并使其下游失效。
+- `ui_viewpoints.py` 提供参数对话框、相对位姿及评分面板。相对位姿为 B 在 A 中的位姿。
+  场景树与高亮使用同一批视点位姿，工作站或批次更换时清空 A/B。
+- 缺少区域采样的旧网格和曲率工作站可查看原结果。使用新筛选时按原参数重新分割。
+- 本机真实 CAD 验收使用 `500X250.STEP` 的选中曲面、`BigSurface.IGS` 整件和 `CarDoor.step`
+  整件，分别覆盖 UV、曲率自适应和带孔网格分割。数值复核、真实 Qt 截图和存档见
+  `diagnostics/real_cad_viewpoints/`。
 
 ## 路径点位姿与显示约定
 

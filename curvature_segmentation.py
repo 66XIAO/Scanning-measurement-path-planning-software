@@ -10,6 +10,8 @@ import math
 import time
 
 import numpy as np
+
+from viewpoint_sampling import TrimmedSurface, clip_triangle, scoring_points
 from OCC.Core.BRep import BRep_Tool
 from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
 from OCC.Core.BRepBndLib import brepbndlib
@@ -79,6 +81,7 @@ class AdaptivePatch:
     termination: str = "satisfied"
     violations: list = field(default_factory=list)
     strategy: str = "curvature_adaptive"
+    viewpoint_samples: tuple = None
 
 
 def is_adaptive_patch(value):
@@ -282,23 +285,6 @@ def _metrics(triangles, face, config, cancelled):
                 bounds=bounds, violations=violations)
 
 
-def _clip(triangle, axis, offset, positive):
-    values = triangle[:, :3] @ axis - offset
-    if not positive:
-        values = -values
-    output = []
-    for i in range(3):
-        previous, current = triangle[i - 1], triangle[i]
-        a, b = values[i - 1], values[i]
-        if (a >= 0) != (b >= 0):
-            ratio = a / (a - b)
-            output.append(previous + ratio * (current - previous))
-        if b >= 0:
-            output.append(current)
-    return [np.array((output[0], output[i], output[i + 1]))
-            for i in range(1, len(output) - 1)]
-
-
 def _split(triangles, tolerance):
     points = triangles[:, :, :3].reshape(-1, 3)
     centered = points - points.mean(axis=0)
@@ -311,7 +297,7 @@ def _split(triangles, tolerance):
     offset = float((projected.min() + projected.max()) / 2)
     children = []
     for positive in (False, True):
-        fragments = [piece for triangle in triangles for piece in _clip(triangle, axis, offset, positive)]
+        fragments = [piece for triangle in triangles for piece in clip_triangle(triangle, axis, offset, positive)]
         if fragments:
             fragments = np.asarray(fragments)
             fragments = fragments[_areas(fragments) > tolerance ** 2 * 1e-3]
@@ -372,14 +358,16 @@ def _make_patch(triangles, face, depth, metric, tolerance, region_id,
                 termination="satisfied", violations=None):
     boundaries = [tuple(tuple(float(x) for x in p) for p in owners[0][1:])
                   for owners in _edge_map(triangles, tolerance).values() if len(owners) == 1]
+    normal = gp_Vec(*metric["normal"])
     return AdaptivePatch(
         source_face=face.face, source_face_index=face.index, region_id=region_id,
-        center=gp_Pnt(*metric["center"]), normal=gp_Vec(*metric["normal"]),
+        center=gp_Pnt(*metric["center"]), normal=normal,
         area=metric["area"], triangle_count=len(triangles), bounds=metric["bounds"],
         representative_uv=tuple(metric["uv"]), boundary_segments=boundaries,
         curvature_max=metric["kappa"], sampled_deviation=metric["deviation"],
         sampled_normal_angle_deg=metric["angle"], size=metric["size"], depth=depth,
-        termination=termination, violations=list(metric["violations"] if violations is None else violations))
+        termination=termination, violations=list(metric["violations"] if violations is None else violations),
+        viewpoint_samples=scoring_points(triangles, TrimmedSurface(face.face), normal))
 
 
 def segment_curvature_adaptive(shape, config=None, cancelled=None, reference_normal=None,

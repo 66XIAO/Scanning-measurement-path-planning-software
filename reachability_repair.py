@@ -12,7 +12,7 @@ from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, 
 from config import NUM_CANDIDATES_PER_FACE
 from planning import point_distance
 from state import MANUAL_VIEWPOINT, ViewpointRecord
-from viewpoints import ordered_face_candidates
+from viewpoints import group_viewpoint_records
 
 
 @dataclass(frozen=True)
@@ -76,6 +76,25 @@ def build_viewpoint_records(viewpoints_with_pose: Sequence[Tuple[object, object]
             candidate_index=candidate_index,
         ))
     return records
+
+
+def candidate_records_for_state(state):
+    """Use saved provenance, with positional recovery for legacy batches only."""
+    if state.viewpoint_records and all(record.candidate_index >= 0 and record.face_index >= 0
+                                       for record in state.viewpoint_records):
+        return state.viewpoint_records
+    count = len(state.current_faces)
+    pairs = state.view_points_with_pose or state.center_view_points_with_pose
+    if not count or not pairs:
+        return state.center_viewpoint_records
+    parameters = state.viewpoint_batch_parameters
+    if parameters is not None:
+        tilted_count = parameters.num_candidates
+    else:
+        tilted_count = 0 if len(pairs) == count else NUM_CANDIDATES_PER_FACE
+    if len(pairs) != count * (1 + tilted_count):
+        return []
+    return build_viewpoint_records(pairs, count, tilted_count)
 
 
 def build_ordered_path_records(optimal_path: Sequence[int],
@@ -148,10 +167,8 @@ def compute_path_signature(source_records: Sequence[Mapping[str, object]],
 def build_candidate_lookup(candidate_records: Sequence[ViewpointRecord],
                            face_count: int,
                            candidates_per_face: int = NUM_CANDIDATES_PER_FACE) -> Dict[int, List[ViewpointRecord]]:
-    lookup = {}
-    for face_index in range(face_count):
-        lookup[face_index] = ordered_face_candidates(candidate_records, face_index, face_count, candidates_per_face)
-    return lookup
+    groups = group_viewpoint_records(candidate_records)
+    return {face_index: groups.get(face_index, []) for face_index in range(face_count)}
 
 
 def _point_distance(point_a, point_b):
@@ -206,6 +223,7 @@ def repair_unreachable_points(
     working_viewpoints = list(optimal_viewpoints)
     working_viewpoints_with_pose = list(optimal_viewpoints_with_pose)
     working_records = list(optimal_viewpoint_records)
+    candidates_by_face = build_candidate_lookup(candidate_records, face_count, candidates_per_face)
     current_report = dict(evaluate_fn(source_records))
     current_report_points = list(current_report.get("points", []))
     if len(current_report_points) != len(source_records):
@@ -242,7 +260,7 @@ def repair_unreachable_points(
             if current_record.kind == MANUAL_VIEWPOINT:
                 continue
             face_index = current_record.face_index
-            candidates = ordered_face_candidates(candidate_records, face_index, face_count, candidates_per_face)
+            candidates = candidates_by_face.get(face_index, [])
             current_global_index = current_record.global_index
             if not candidates:
                 if path_order_index not in result.unrepaired_indices:

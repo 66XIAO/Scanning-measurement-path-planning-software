@@ -50,6 +50,8 @@ ACTION_ICONS = {
     "action.view_screenshot": "camera",
     "action.configure_favorites": "settings", "action.configure_shortcuts": "settings",
     "action.configure_colors": "settings",
+    "action.configure_viewpoints": "viewpoints",
+    "viewpoints.pose.title": "axes", "viewpoints.score.title": "filter",
     "action.configure_robodk": "robot", "action.export_ui_config": "export",
     "action.import_ui_config": "import-model", "action.reset_ui_config": "clear",
     "action.show_mouse_guide": "help", "action.show_shortcuts": "help",
@@ -80,12 +82,13 @@ RIBBON_PAGES = (
     ("ribbon.view", (
         ("ribbon.group.camera", ("action.view_fit", "action.view_iso", "action.view_front", "action.view_back", "action.view_left", "action.view_right", "action.view_top", "action.view_bottom")),
         ("ribbon.group.display", ("action.view_orthographic", "action.view_perspective", "action.view_shaded", "action.view_wireframe", "action.view_edges", "action.view_screenshot", "action.configure_local_frames")),
-        ("ribbon.group.panels", ("action.create_workflow_panel", "action.create_layer_panel", "action.create_operation_panel")),
+        ("ribbon.group.panels", ("action.create_workflow_panel", "action.create_layer_panel", "action.create_operation_panel", "viewpoints.pose.title", "viewpoints.score.title")),
         ("ribbon.group.layout", ("action.default_layout", "action.focus_layout", "action.toggle_fullscreen", "action.save_named_layout", "action.restore_named_layout", "action.delete_named_layout")),
         ("ribbon.group.layers", ("action.toggle_model_layer", "action.toggle_workpiece_coordinate_system", "action.toggle_face_centers", "action.toggle_normal_lines", "action.toggle_all_viewpoints", "action.toggle_optimal_viewpoints", "action.toggle_planned_path", "action.toggle_sensor_volumes", "action.toggle_obb_boxes")))),
     ("ribbon.settings", (
         ("ribbon.group.language", ("language.chinese", "language.english", "language.load_json")),
-        ("ribbon.group.preferences", ("action.configure_favorites", "action.configure_shortcuts", "action.configure_colors", "action.configure_robodk", "action.export_ui_config", "action.import_ui_config", "action.reset_ui_config")))),
+        ("ribbon.group.preferences", ("action.configure_favorites", "action.configure_shortcuts", "action.configure_colors", "action.configure_robodk", "action.export_ui_config", "action.import_ui_config", "action.reset_ui_config")),
+        ("ribbon.group.scan", ("action.configure_viewpoints",)))),
     ("ribbon.help", (
         ("ribbon.group.support", ("action.search_help", "action.show_usage", "action.show_mouse_guide", "action.show_shortcuts", "action.show_diagnostics", "action.show_about")),)),
 )

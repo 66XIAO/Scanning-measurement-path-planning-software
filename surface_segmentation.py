@@ -13,7 +13,6 @@ import math
 import time
 
 from OCC.Core.BRep import BRep_Tool
-from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
 from OCC.Core.BRepBndLib import brepbndlib
 import OCC.Core.BRepCheck as BRepCheckModule
 from OCC.Core.BRepCheck import BRepCheck_Analyzer
@@ -25,7 +24,9 @@ from OCC.Core.GProp import GProp_GProps
 from OCC.Core.TopAbs import TopAbs_FACE, TopAbs_REVERSED, TopAbs_WIRE
 from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopLoc import TopLoc_Location
-from OCC.Core.gp import gp_Pnt, gp_Vec
+from OCC.Core.gp import gp_Vec
+
+from viewpoint_sampling import TrimmedSurface, scoring_points
 
 
 @dataclass
@@ -44,6 +45,7 @@ class SurfacePatch:
     bounds: tuple
     representative_uv: tuple
     strategy: str = "mesh_grid"
+    viewpoint_samples: tuple = None
 
     def summary(self):
         return {
@@ -64,6 +66,7 @@ class SurfacePatch:
 @dataclass
 class _TriangleSample:
     nodes: tuple
+    vertices: tuple
     area: float
     centroid: tuple
     normal: tuple
@@ -186,12 +189,7 @@ def segment_shape_mesh_grid(shape, u=8, v=6, linear_deflection=None,
             nodes.append((point.X(), point.Y(), point.Z()))
             uv_nodes.append((uv_point.X(), uv_point.Y()))
         total_nodes += triangulation.NbNodes()
-        face_context[face_index] = {
-            "face": face,
-            "nodes": nodes,
-            "surface": BRep_Tool.Surface(face),
-            "adaptor": BRepAdaptor_Surface(face),
-        }
+        face_context[face_index] = TrimmedSurface(face)
 
         reverse = face.Orientation() == TopAbs_REVERSED
         for triangle_index in range(1, triangulation.NbTriangles() + 1):
@@ -420,6 +418,7 @@ def _make_triangle_sample(first, second, third, reverse):
                for index in (3, 4))
     return _TriangleSample(
         nodes=tuple(_vertex_key(vertex) for vertex in (first, second, third)),
+        vertices=(first, second, third),
         area=0.5 * cross_length,
         centroid=centroid,
         normal=direction,
@@ -438,32 +437,26 @@ def _vertex_key(vertex, tolerance=1e-7):
     return tuple(int(round(value / tolerance)) for value in vertex[:3])
 
 
-def _build_patch(key, component_index, component, samples, context):
+def _build_patch(key, component_index, component, samples, surface):
     selected = [samples[index] for index in component]
     total_area = sum(sample.area for sample in selected)
     weighted_center = tuple(
         sum(sample.area * sample.centroid[axis] for sample in selected) / total_area
         for axis in range(3))
-    representative = min(
+    ordered = sorted(
         selected,
         key=lambda sample: sum(
             (sample.centroid[axis] - weighted_center[axis]) ** 2
             for axis in range(3)))
 
-    u_value, v_value = representative.uv
-    try:
-        center = context["surface"].Value(u_value, v_value)
-        normal = _surface_normal(context["adaptor"], u_value, v_value)
-    except Exception:
-        center = gp_Pnt(*representative.centroid)
-        normal = gp_Vec(*representative.normal)
-    if normal.Magnitude() <= 1e-12:
-        normal = gp_Vec(*representative.normal)
-    if normal.Magnitude() > 0:
-        normal.Normalize()
-    mesh_normal = gp_Vec(*representative.normal)
-    if mesh_normal.Magnitude() > 0 and normal.Dot(mesh_normal) < 0:
-        normal.Reverse()
+    for representative in ordered:
+        try:
+            center, normal = surface.site(representative.uv, gp_Vec(*representative.normal))
+            break
+        except (RuntimeError, ValueError):
+            continue
+    else:
+        raise ValueError("Mesh-grid cell {} has no representative on the trimmed face".format(key))
     # Preserve the original application's default normal convention.
     if normal.Dot(gp_Vec(0, 0, 1)) < 0:
         normal.Reverse()
@@ -477,7 +470,7 @@ def _build_patch(key, component_index, component, samples, context):
         max(sample.bounds[5] for sample in selected),
     )
     return SurfacePatch(
-        source_face=context["face"],
+        source_face=surface.face,
         source_face_index=key[0],
         grid_u_index=key[1],
         grid_v_index=key[2],
@@ -488,15 +481,8 @@ def _build_patch(key, component_index, component, samples, context):
         triangle_count=len(selected),
         bounds=patch_bounds,
         representative_uv=representative.uv,
+        viewpoint_samples=scoring_points([sample.vertices for sample in selected], surface, normal),
     )
-
-
-def _surface_normal(adaptor, u_value, v_value):
-    point = gp_Pnt()
-    derivative_u = gp_Vec()
-    derivative_v = gp_Vec()
-    adaptor.D1(u_value, v_value, point, derivative_u, derivative_v)
-    return derivative_u.Crossed(derivative_v)
 
 
 def _shape_bounds(shape):

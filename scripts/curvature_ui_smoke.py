@@ -1,5 +1,6 @@
 """Exercise the real third-method UI, parameter dialog and saved rendering."""
 import importlib
+from dataclasses import replace
 from pathlib import Path
 import sys
 import time
@@ -15,6 +16,7 @@ from ui_panels import get_curvature_segment_params
 
 
 def run():
+    target_count = int(sys.argv[3]) if len(sys.argv) > 3 else 25
     output = Path(sys.argv[2]).resolve()
     output.mkdir(parents=True, exist_ok=True)
     main.QtCore.QSettings.setPath(main.QtCore.QSettings.IniFormat, main.QtCore.QSettings.UserScope, str(output))
@@ -67,7 +69,7 @@ def run():
             checkbox = dialog.findChild(main.QtWidgets.QCheckBox, "ShowCurvatureDetails")
             mode = dialog.findChild(main.QtWidgets.QComboBox, "CurvatureMode")
             assert mode.currentData() == "target_count"
-            dialog.findChild(main.QtWidgets.QSpinBox, "CurvatureTargetCount").setValue(25)
+            dialog.findChild(main.QtWidgets.QSpinBox, "CurvatureTargetCount").setValue(target_count)
             dialog.findChild(main.QtWidgets.QCheckBox, "CurvatureExactCount").setChecked(True)
             assert not details.isVisible()
             dialog.grab().save(str(output / "parameters_collapsed.png"))
@@ -91,7 +93,7 @@ def run():
     wait()
     print("GUI segmentation completed", flush=True)
     count = len(main.state.current_faces)
-    assert count == 25 and main.state.last_segmentation_diagnostics["status"] == "complete"
+    assert count == target_count and main.state.last_segmentation_diagnostics["status"] == "complete"
     capture_scene("adaptive_regions")
     committed_faces = main.state.current_faces
     with mock.patch.object(main, "get_curvature_segment_params", return_value=config):
@@ -109,8 +111,11 @@ def run():
         main.generate_center_viewpoints()
         assert len(main.state.center_view_points) == count
         main.generate_candidate_viewpoints()
+        wait()
         assert len(main.state.view_points) == 7 * count
+        assert all(len(samples) == 9 for samples in main.state.face_viewpoint_samples)
         main.filter_optimal_viewpoints()
+        assert len(main.state.optimal_viewpoints) == count
         main.connect_sequentially()
     main.state.show_all_viewpoints = False
     main.state.show_optimal_viewpoints = False
@@ -122,7 +127,7 @@ def run():
     main.open_workstation_from_path(str(archive), confirm_changes=False)
     assert len(main.state.current_faces) == count
     assert main.state.last_segmentation_diagnostics["strategy"] == "curvature_adaptive"
-    assert main.state.curvature_segmentation_parameters["target_region_count"] == 25
+    assert main.state.curvature_segmentation_parameters["target_region_count"] == target_count
     assert main.state.curvature_segmentation_parameters["exact_count"] is True
     # Render the restored boundary layer with points; keep generated viewpoints
     # in state, but hide them to make the regions legible in the screenshot.
@@ -136,6 +141,48 @@ def run():
         main._do_render(fit_all=False)
     capture_scene("restored_regions")
     print("GUI curvature workflow passed: {} regions, {} candidates".format(count, 7 * count))
+
+    from workstation_io import capture_workstation, save_workstation
+    legacy_faces = [replace(patch, viewpoint_samples=None) for patch in main.state.current_faces]
+    legacy = replace(main.state, current_faces=legacy_faces, surface_patches=legacy_faces,
+                     viewpoint_batch_parameters=None, face_viewpoint_samples=[])
+    legacy_path, manifest = save_workstation(output / "legacy_v2.swstation", capture_workstation(legacy))
+    assert manifest["format_version"] == 2
+    assert main.open_workstation_from_path(str(legacy_path), confirm_changes=False)
+    previous = main.state.optimal_viewpoint_records
+    main.filter_optimal_viewpoints()
+    kind, error = messages.pop()
+    assert kind == "error" and "重新分割" in error
+    assert main.state.optimal_viewpoint_records is previous and len(previous) == count
+    print("GUI legacy workspace preserved its results and requested resegmentation", flush=True)
+
+    if len(sys.argv) > 4:
+        main.import_model_from_path(sys.argv[4])
+        wait()
+    from OCC.Core.TopAbs import TopAbs_FACE, TopAbs_WIRE
+    from OCC.Core.TopExp import TopExp_Explorer
+    faces = TopExp_Explorer(main.state.current_shape, TopAbs_FACE)
+    while faces.More():
+        face = faces.Current()
+        wires = TopExp_Explorer(face, TopAbs_WIRE)
+        wires.Next()
+        if wires.More():
+            main.select_single_face()
+            main.select_face_clicked([face], 0, 0)
+            with mock.patch.object(main, "get_user_segment_params", return_value=(3, 3)):
+                main.segment_faces()
+            wait()
+            assert main.state.last_segmentation_diagnostics["strategy"] == "mesh_grid"
+            assert all(len(patch.viewpoint_samples) == 9 for patch in main.state.current_faces)
+            main.generate_candidate_viewpoints()
+            wait()
+            main.filter_optimal_viewpoints()
+            assert len(main.state.optimal_viewpoint_records) == len(main.state.current_faces)
+            print("GUI mesh-grid workflow passed: {} regions".format(len(main.state.current_faces)), flush=True)
+            break
+        faces.Next()
+    if len(sys.argv) > 4:
+        assert faces.More(), "The mesh-grid smoke model must contain a trimmed face"
     main.state.workstation_dirty = False
     window.close()
 

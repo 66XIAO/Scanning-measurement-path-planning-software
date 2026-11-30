@@ -31,10 +31,12 @@ from state import AppState, ViewpointRecord
 from surface_segmentation import SurfacePatch, is_surface_patch
 from curvature_segmentation import AdaptivePatch, is_adaptive_patch
 from patch_geometry import is_patch_record
+from config import ViewpointParameters
+from viewpoint_sampling import SAMPLES_PER_FACE
 
 
 FORMAT_NAME = "software_optimizing_workstation"
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 APPLICATION_VERSION = "1.0"
 MAX_MEMBER_BYTES = 256 * 1024 * 1024
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024
@@ -106,6 +108,16 @@ def _make_point(value):
 def _make_vec(value):
     point = _make_point(value)
     return None if point is None else gp_Vec(point.X(), point.Y(), point.Z())
+
+
+def _decode_viewpoint_samples(value):
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) not in (0, SAMPLES_PER_FACE):
+        raise WorkstationError("Invalid viewpoint scoring samples")
+    if any(sample is None for sample in value):
+        raise WorkstationError("A viewpoint scoring sample has no point")
+    return tuple(tuple(_make_point(sample).Coord()) for sample in value)
 
 
 def _pose(value):
@@ -225,6 +237,7 @@ def _state_document(state, geometry_ids):
                 "bounds": _json_safe(face.bounds),
                 "representative_uv": _json_safe(face.representative_uv),
                 "boundary_segments": _json_safe(face.boundary_segments),
+                "viewpoint_samples": _json_safe(face.viewpoint_samples),
                 "curvature_max": face.curvature_max,
                 "sampled_deviation": face.sampled_deviation,
                 "sampled_normal_angle_deg": face.sampled_normal_angle_deg,
@@ -243,6 +256,7 @@ def _state_document(state, geometry_ids):
                 "bounds": _json_safe(face.bounds),
                 "representative_uv": _json_safe(face.representative_uv),
                 "strategy": str(face.strategy),
+                "viewpoint_samples": _json_safe(face.viewpoint_samples),
             })
         else:
             faces.append({"kind": "brep", "geometry_id": gid(face)})
@@ -277,12 +291,16 @@ def _state_document(state, geometry_ids):
             "curvature_segmentation": _json_safe(state.curvature_segmentation_parameters),
             "algorithms": _json_safe(state.algorithm_parameters),
             "sensor_size": _json_safe(state.sensor_size_config),
+            "viewpoint_generation": asdict(state.viewpoint_parameters),
+            "viewpoint_batch": (asdict(state.viewpoint_batch_parameters)
+                                if state.viewpoint_batch_parameters is not None else None),
         },
         "geometry_data": {
             "original_face_normal": _point(state.original_face_normal),
             "reference_normal": _point(state.reference_normal),
             "face_centers": [_point(x) for x in state.face_centers],
             "face_normals": [_point(x) for x in state.face_normals],
+            "face_viewpoint_samples": _json_safe(state.face_viewpoint_samples),
             "center_view_points": [_point(x) for x in state.center_view_points],
             "view_points": [_point(x) for x in state.view_points],
             "center_view_points_with_pose": _pose_pairs(state.center_view_points_with_pose),
@@ -399,9 +417,16 @@ def save_workstation(path, snapshot):
         for name, disk_path in members.items():
             with open(disk_path, "rb") as stream:
                 checksums[name] = hashlib.sha256(stream.read()).hexdigest()
+        state = snapshot.state
+        uses_viewpoint_sampling = (state.viewpoint_parameters != ViewpointParameters()
+                                   or state.viewpoint_batch_parameters is not None
+                                   or bool(state.face_viewpoint_samples)
+                                   or any(getattr(face, "viewpoint_samples", None) is not None
+                                          for face in state.current_faces))
+        legacy_version = 2 if any(is_adaptive_patch(face) for face in state.current_faces) else 1
         manifest = {
             "format": FORMAT_NAME,
-            "format_version": FORMAT_VERSION if any(is_adaptive_patch(p) for p in snapshot.state.current_faces) else 1,
+            "format_version": FORMAT_VERSION if uses_viewpoint_sampling else legacy_version,
             "workstation_id": snapshot.state.workstation_id,
             "created_at": snapshot.state.workstation_created_at,
             "saved_at": _utc_now(), "length_unit": "mm",
@@ -458,7 +483,7 @@ def _validate_archive(path, load_geometry=True):
         manifest = json.loads(archive.read(MANIFEST_NAME).decode("utf-8"))
         if manifest.get("format") != FORMAT_NAME:
             raise WorkstationError("Not a supported workstation archive")
-        if int(manifest.get("format_version", -1)) not in (1, FORMAT_VERSION):
+        if int(manifest.get("format_version", -1)) not in (1, 2, FORMAT_VERSION):
             raise WorkstationError("Unsupported workstation format version")
         checksums = manifest.get("members")
         if not isinstance(checksums, dict):
@@ -530,7 +555,8 @@ def load_workstation(path):
                     sampled_deviation=float(item["sampled_deviation"]),
                     sampled_normal_angle_deg=float(item["sampled_normal_angle_deg"]),
                     size=float(item["size"]), depth=int(item["depth"]),
-                    termination=str(item["termination"]), violations=list(item["violations"]))
+                    termination=str(item["termination"]), violations=list(item["violations"]),
+                    viewpoint_samples=_decode_viewpoint_samples(item.get("viewpoint_samples")))
                 state.current_faces.append(patch)
                 state.surface_patches.append(patch)
             elif item.get("kind") == "surface_patch":
@@ -544,7 +570,8 @@ def load_workstation(path):
                     area=float(item["area"]), triangle_count=int(item["triangle_count"]),
                     bounds=tuple(float(x) for x in item["bounds"]),
                     representative_uv=tuple(float(x) for x in item["representative_uv"]),
-                    strategy=str(item.get("strategy", "mesh_grid")))
+                    strategy=str(item.get("strategy", "mesh_grid")),
+                    viewpoint_samples=_decode_viewpoint_samples(item.get("viewpoint_samples")))
                 state.current_faces.append(patch)
                 state.surface_patches.append(patch)
             else:
@@ -555,12 +582,19 @@ def load_workstation(path):
         state.curvature_segmentation_parameters = dict(params.get("curvature_segmentation", {}))
         state.algorithm_parameters = dict(params.get("algorithms", {}))
         state.sensor_size_config = dict(params.get("sensor_size", {}))
+        state.viewpoint_parameters = ViewpointParameters(**params.get("viewpoint_generation", {}))
+        batch = params.get("viewpoint_batch")
+        state.viewpoint_batch_parameters = ViewpointParameters(**batch) if batch is not None else None
         data = document.get("geometry_data", {})
         state.original_face_normal = _make_vec(data.get("original_face_normal"))
         state.reference_normal = _make_vec(data.get("reference_normal"))
         for name in ("face_centers", "center_view_points", "view_points", "optimal_viewpoints"):
             setattr(state, name, [_make_point(x) for x in data.get(name, [])])
         state.face_normals = [_make_vec(x) for x in data.get("face_normals", [])]
+        state.face_viewpoint_samples = [_decode_viewpoint_samples(samples)
+                                        for samples in data.get("face_viewpoint_samples", [])]
+        if state.face_viewpoint_samples and len(state.face_viewpoint_samples) != len(state.current_faces):
+            raise WorkstationError("Viewpoint scoring samples do not match the saved faces")
         for name in ("center_view_points_with_pose", "view_points_with_pose",
                      "optimal_viewpoints_with_pose"):
             setattr(state, name, _decode_pose_pairs(data.get(name, [])))

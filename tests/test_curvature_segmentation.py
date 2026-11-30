@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
@@ -25,6 +26,7 @@ from geometry import calculate_face_normal, generate_face_obb
 from renderer import (_build_adaptive_boundary_compound, _display_adaptive_boundaries,
                       _clear_adaptive_boundary_cache)
 from state import AppState
+from viewpoint_sampling import TrimmedSurface
 from viewpoints import build_candidate_viewpoints, build_center_viewpoints
 from workstation_io import capture_workstation, load_workstation, save_workstation
 
@@ -125,9 +127,25 @@ class CurvatureSegmentationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             archive, manifest = save_workstation(Path(directory) / "adaptive.swstation", capture_workstation(state))
             restored = load_workstation(archive)
-        self.assertEqual(manifest["format_version"], 2)
+            legacy_faces = [replace(patch, viewpoint_samples=None) for patch in patches]
+            legacy = AppState(current_shape=shape, current_faces=legacy_faces, surface_patches=legacy_faces)
+            legacy_archive, legacy_manifest = save_workstation(
+                Path(directory) / "adaptive_v2.swstation", capture_workstation(legacy))
+            legacy_restored = load_workstation(legacy_archive).state
+        self.assertEqual(manifest["format_version"], 3)
         self.assertEqual(restored.state.curvature_segmentation_parameters, state.curvature_segmentation_parameters)
         self.assertEqual(len(restored.state.current_faces), len(patches))
+        self.assertEqual(legacy_manifest["format_version"], 2)
+        self.assertTrue(all(patch.viewpoint_samples is None for patch in legacy_restored.current_faces))
+        for patch in legacy_restored.current_faces:
+            point, normal = TrimmedSurface(patch.source_face).site(patch.representative_uv, patch.normal)
+            self.assertLess(point.Distance(patch.center), 1e-6)
+            self.assertGreater(normal.Dot(patch.normal), 0.999999)
+        for patch, loaded in zip(patches, restored.state.current_faces):
+            self.assertEqual(len(patch.viewpoint_samples), 9)
+            self.assertEqual(loaded.viewpoint_samples, patch.viewpoint_samples)
+            self.assertTrue(all(math.hypot(x - 50, y - 40) >= 12 - 1e-5
+                                for x, y, _ in loaded.viewpoint_samples))
         for original, loaded in zip(patches, restored.state.current_faces):
             self.assertLess(original.center.Distance(loaded.center), 1e-8)
             self.assertEqual(original.boundary_segments, loaded.boundary_segments)

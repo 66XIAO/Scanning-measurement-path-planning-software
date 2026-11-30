@@ -2,6 +2,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import uuid
 
+from config import ViewpointParameters
+
 MANUAL_VIEWPOINT = "manual"
 
 
@@ -64,6 +66,7 @@ class AppState:
     # Geometry
     face_centers: list = field(default_factory=list)
     face_normals: list = field(default_factory=list)
+    face_viewpoint_samples: list = field(default_factory=list)
     center_view_points: list = field(default_factory=list)
     view_points: list = field(default_factory=list)
 
@@ -72,6 +75,8 @@ class AppState:
     view_points_with_pose: list = field(default_factory=list)
     viewpoint_records: list = field(default_factory=list)
     center_viewpoint_records: list = field(default_factory=list)
+    viewpoint_parameters: ViewpointParameters = field(default_factory=ViewpointParameters)
+    viewpoint_batch_parameters: ViewpointParameters = None
 
     # Optimal
     optimal_viewpoints: list = field(default_factory=list)
@@ -165,6 +170,7 @@ class AppState:
         self.algorithm_parameters.clear()
         self.collision_results.clear()
         self.operation_history.clear()
+        self.viewpoint_parameters = ViewpointParameters()
 
     def reset_all(self):
         self.begin_optimal_viewpoint_set()
@@ -184,6 +190,8 @@ class AppState:
         self.original_face_normal = None
         self.face_centers.clear()
         self.face_normals.clear()
+        self.face_viewpoint_samples.clear()
+        self.viewpoint_batch_parameters = None
         self.center_view_points.clear()
         self.view_points.clear()
         self.center_view_points_with_pose.clear()
@@ -224,6 +232,8 @@ class AppState:
         self.collision_results.clear()
         self.face_centers.clear()
         self.face_normals.clear()
+        self.face_viewpoint_samples.clear()
+        self.viewpoint_batch_parameters = None
         self.center_view_points.clear()
         self.view_points.clear()
         self.center_view_points_with_pose.clear()
@@ -259,6 +269,7 @@ class AppState:
         self.view_points_with_pose.clear()
         self.viewpoint_records.clear()
         self.center_viewpoint_records.clear()
+        self.viewpoint_batch_parameters = None
         self.invalidate_after_viewpoints()
 
     def invalidate_after_viewpoints(self):

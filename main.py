@@ -11,6 +11,7 @@ import math
 import csv
 import hashlib
 import traceback
+from dataclasses import asdict
 from threading import Event
 
 import numpy as np
@@ -24,19 +25,19 @@ from OCC.Display import backend as occ_backend
 from OCC.Display.backend import get_qt_modules
 
 from config import (
-    VIEWPOINT_DISTANCE, NUM_CANDIDATES_PER_FACE, ZENITH_ANGLE_DEG,
+    VIEWPOINT_DISTANCE, ViewpointParameters,
     DEFAULT_ABC_CONFIG, DEFAULT_MSCGA_CONFIG,
 )
 from state import AppState, MANUAL_VIEWPOINT, ViewpointRecord
 from geometry import (
     calculate_face_normal, calculate_workpiece_coordinate_size,
-    segment_model, generate_viewpoint,
+    segment_model,
     generate_face_obb, ConvertBndToShape,
 )
 from viewpoints import (
-    calculate_viewpoint_pose, build_center_viewpoints, build_candidate_viewpoints,
-    ordered_face_candidates, choose_closest_to_distance,
+    build_candidate_viewpoints, group_viewpoint_records, rank_viewpoints,
 )
+from viewpoint_sampling import cad_face_target, SAMPLES_PER_FACE, TrimmedSurface
 from collision import (
     create_sensor_volume, check_collision_sweep, summarize_collision_results,
 )
@@ -44,7 +45,7 @@ from planning import (
     point_distance, solve_greedy_open_path, run_abc_solver, run_mscga_solver,
 )
 from renderer import (
-    LayerVisibility, PathPointOverlay,
+    LayerVisibility, PathPointOverlay, ViewpointInspectionOverlay,
     clear_interactive_selection,
     erase_all_safely,
     render_scene as _render_scene,
@@ -74,7 +75,7 @@ from pose_transform import (
     load_extrinsic_config, save_extrinsic_config, transform_pose_records,
 )
 from reachability_repair import (
-    build_candidate_lookup, build_ordered_path_records, build_viewpoint_records,
+    build_ordered_path_records, build_viewpoint_records, candidate_records_for_state,
     compute_path_signature, repair_unreachable_points,
 )
 from cad_io import load_cad_shape
@@ -95,6 +96,7 @@ from workstation_io import (
 )
 from ui_workspace import SCENE_TREE_DOCK_WIDTH, WorkspaceUI
 from ui_scene import SceneTree, available_layers
+from ui_viewpoints import configure_viewpoint_parameters
 from ui_view_cube import create_view_cube
 from path_point_edit import apply_path_point_pose, open_path_length, point_coordinates
 from local_frame_style import read_local_frame_style
@@ -170,6 +172,7 @@ _workstation_io_active = False
 _workspace_ui = None
 _scene_tree = None
 _point_overlay = PathPointOverlay(display)
+_viewpoint_overlay = ViewpointInspectionOverlay(display)
 _recent_workstations_menu = None
 
 LAYER_ACTIONS = {"action.toggle_model_layer": "model"}
@@ -231,6 +234,7 @@ def _do_render(fit_all=True):
     """Centralised scene redraw from current *state*."""
     _clear_selected_face_highlight(update=False)
     _point_overlay.clear()
+    _viewpoint_overlay.clear()
     vis = LayerVisibility(
         model=state.show_model,
         workpiece_coordinate_system=state.show_workpiece_coordinate_system,
@@ -257,6 +261,7 @@ def _do_render(fit_all=True):
         fit_all=fit_all,
         selected_face=state.selected_face,
         local_frame_style=read_local_frame_style(_workspace_ui.settings),
+        viewpoint_records=candidate_records_for_state(state),
     )
     _sync_scene_tree()
     if _scene_tree is not None and _scene_tree.selected is not None:
@@ -631,6 +636,7 @@ def _clear_runtime_scene():
     _awaiting_face_selection = False
     _clear_selected_face_highlight(update=False)
     _point_overlay.clear()
+    _viewpoint_overlay.clear()
     erase_all_safely(display, release_adaptive=True)
     center_points_objects.clear()
     normal_line_objects.clear()
@@ -854,6 +860,7 @@ def clear_model(event=None):
     try:
         _clear_selected_face_highlight(update=False)
         _point_overlay.clear()
+        _viewpoint_overlay.clear()
         for cs in state.coordinate_systems:
             try:
                 display.Context.Erase(cs, True)
@@ -1137,226 +1144,194 @@ def segment_faces_curvature(event=None):
                         success, failure, cancel_event=cancelled)
 
 
-def get_centers(event=None, render=True):
+def _ready_for_viewpoint_changes():
+    if _workstation_busy():
+        return False
     if not state.current_faces:
         show_topmost_message(tr("common.prompt"), tr("message.require.segment"))
+        return False
+    return _confirm_viewpoint_rebuild()
+
+
+def _calculate_face_targets(faces, cancelled=None):
+    targets = []
+    for index, face in enumerate(faces, 1):
+        if cancelled is not None and cancelled.is_set():
+            return None
+        try:
+            if is_surface_patch(face):
+                center, normal = TrimmedSurface(face.source_face).site(face.representative_uv, face.normal)
+                targets.append((center, normal, face.viewpoint_samples))
+            else:
+                targets.append(cad_face_target(face))
+        except (RuntimeError, ValueError) as error:
+            raise ValueError(tr("message.viewpoints.face_failed", face=index, error=error)) from error
+    return tuple(list(values) for values in zip(*targets))
+
+
+def _cached_face_targets():
+    targets = state.face_centers, state.face_normals, state.face_viewpoint_samples
+    if all(len(values) == len(state.current_faces) for values in targets):
+        return targets
+    return None
+
+
+def _collect_face_targets():
+    return _cached_face_targets() or _calculate_face_targets(state.current_faces)
+
+
+def _commit_face_targets(targets):
+    state.face_centers, state.face_normals, state.face_viewpoint_samples = map(list, targets)
+
+
+def _make_viewpoint_batch(faces, targets, parameters):
+    centers, normals, _ = targets
+    _, pairs, _, _, _ = build_candidate_viewpoints(
+        None, faces, centers, normals, render=False, **asdict(parameters))
+    return build_viewpoint_records(pairs, len(faces), parameters.num_candidates)
+
+
+def _commit_viewpoint_batch(targets, parameters, records):
+    state.invalidate_after_viewpoints()
+    _commit_face_targets(targets)
+    state.viewpoint_batch_parameters = parameters
+    state.viewpoint_records = records
+    state.view_points = [record.point for record in records]
+    state.view_points_with_pose = [(record.point, record.pose) for record in records]
+    state.center_viewpoint_records = [record for record in records if record.candidate_index == 0]
+    state.center_view_points = [record.point for record in state.center_viewpoint_records]
+    state.center_view_points_with_pose = [(record.point, record.pose)
+                                          for record in state.center_viewpoint_records]
+
+
+def _viewpoint_error(error):
+    show_topmost_message(tr("common.error"), str(error), type="error")
+
+
+def set_viewpoint_parameters(event=None):
+    if _workstation_busy():
         return
-    if render and not _confirm_viewpoint_rebuild():
+    parameters = configure_viewpoint_parameters(QtWidgets, get_main_window(), state.viewpoint_parameters)
+    if parameters is None or parameters == state.viewpoint_parameters:
+        return
+    state.viewpoint_parameters = parameters
+    _record_operation("configure_viewpoints", asdict(parameters))
+    key = ("message.viewpoints.parameters_pending" if state.view_points
+           else "message.viewpoints.parameters_saved")
+    set_status_message(tr(key))
+
+
+def get_centers(event=None, render=True):
+    if not _ready_for_viewpoint_changes():
         return
     try:
+        targets = _calculate_face_targets(state.current_faces)
         state.invalidate_after_centers()
-        state.face_centers.clear()
-        state.face_normals.clear()
-
-        # Runtime handles are discarded without incremental viewer updates;
-        # the single unified render below clears and rebuilds the scene.
-        state.coordinate_systems.clear()
-        center_points_objects.clear()
-
-        from OCC.Core.BRepGProp import brepgprop
-        from OCC.Core.GProp import GProp_GProps
-
-        for face in state.current_faces:
-            try:
-                if is_surface_patch(face):
-                    center = face.center
-                    normal = calculate_face_normal(face)
-                else:
-                    props = GProp_GProps()
-                    brepgprop.SurfaceProperties(face, props)
-                    center = props.CentreOfMass()
-                    normal = calculate_face_normal(face)
-                state.face_centers.append(center)
-                state.face_normals.append(normal)
-
-            except Exception as e:
-                print("Error calculating patch center: {}".format(str(e)))
-
+        _commit_face_targets(targets)
         if render:
             _do_render()
-        print("Centers calculated: {}".format(len(state.face_centers)))
-        _record_operation("calculate_centers", summary="{} centers".format(
-            len(state.face_centers)))
-        _update_workflow(tr(
-            "message.centers.complete", count=len(state.face_centers)))
-    except Exception as e:
-        print("Error getting centers: {}".format(str(e)))
-        traceback.print_exc()
+        count = len(state.face_centers)
+        _record_operation("calculate_centers", summary="{} centers".format(count))
+        _update_workflow(tr("message.centers.complete", count=count))
+    except (RuntimeError, ValueError) as error:
+        _viewpoint_error(error)
 
 
 def generate_center_viewpoints(event=None):
-    if not state.current_faces:
-        show_topmost_message(tr("common.prompt"), tr("message.require.segment"))
-        return
-    if not _confirm_viewpoint_rebuild():
+    if not _ready_for_viewpoint_changes():
         return
     try:
-        state.invalidate_after_viewpoints()
-        state.view_points.clear()
-        state.center_view_points.clear()
-        state.center_view_points_with_pose.clear()
-        state.viewpoint_records.clear()
-        state.center_viewpoint_records.clear()
-        state.optimal_viewpoint_records.clear()
-
-        normal_line_objects.clear()
-
-        if not state.face_centers:
-            get_centers(render=False)
-
-        center_vps, center_vps_with_pose, line_objs = build_center_viewpoints(
-            display, state.current_faces, state.face_centers, state.face_normals,
-            render=False)
-
-        state.center_view_points = center_vps
-        state.view_points = list(center_vps)
-        state.center_view_points_with_pose = center_vps_with_pose
-        state.center_viewpoint_records = [
-            ViewpointRecord(
-                point=vp, pose=pose, face_index=index, kind="center",
-                global_index=index, candidate_index=0)
-            for index, (vp, pose) in enumerate(center_vps_with_pose)
-        ]
-        normal_line_objects.extend(line_objs)
-
+        targets = _collect_face_targets()
+        parameters = ViewpointParameters(num_candidates=0)
+        records = _make_viewpoint_batch(state.current_faces, targets, parameters)
+        _commit_viewpoint_batch(targets, parameters, records)
         _do_render()
-        print("Center viewpoints generated: {}".format(len(center_vps)))
-        _record_operation("generate_center_viewpoints",
-                          summary="{} viewpoints".format(len(center_vps)))
-        _update_workflow(tr(
-            "message.center_viewpoints.complete", count=len(center_vps)))
-    except Exception as e:
-        print("Error generating center viewpoints: {}".format(str(e)))
-        traceback.print_exc()
+        _record_operation("generate_center_viewpoints", summary="{} viewpoints".format(len(records)))
+        _update_workflow(tr("message.center_viewpoints.complete", count=len(records)))
+    except (RuntimeError, ValueError) as error:
+        _viewpoint_error(error)
 
 
 def generate_candidate_viewpoints(event=None):
-    if not state.current_faces:
-        show_topmost_message(tr("common.prompt"), tr("message.require.segment"))
+    if not _ready_for_viewpoint_changes():
         return
-    if not _confirm_viewpoint_rebuild():
-        return
-    try:
-        state.invalidate_after_viewpoints()
-        state.view_points.clear()
-        state.center_view_points.clear()
-        state.center_view_points_with_pose.clear()
-        state.view_points_with_pose.clear()
-        state.viewpoint_records.clear()
-        state.center_viewpoint_records.clear()
-        state.optimal_viewpoint_records.clear()
+    parameters = state.viewpoint_parameters
+    faces = tuple(state.current_faces)
+    cached = _cached_face_targets()
+    if cached is not None:
+        cached = tuple(tuple(values) for values in cached)
+    workstation = state.workstation_id
+    cancelled = Event()
 
-        normal_line_objects.clear()
+    def work():
+        targets = cached or _calculate_face_targets(faces, cancelled)
+        if cancelled.is_set():
+            return None
+        return targets, _make_viewpoint_batch(faces, targets, parameters)
 
-        if not state.face_centers:
-            get_centers(render=False)
-
-        all_vps, all_vps_with_pose, center_vps, line_objs, coord_sys = (
-            build_candidate_viewpoints(
-                display, state.current_faces, state.face_centers, state.face_normals,
-                render=False))
-
-        state.view_points = all_vps
-        state.center_view_points = center_vps
-        state.view_points_with_pose = all_vps_with_pose
-        state.center_view_points_with_pose = [
-            (vp, pose) for vp, pose in all_vps_with_pose[:len(center_vps)]]
-        state.viewpoint_records = build_viewpoint_records(
-            all_vps_with_pose, len(state.current_faces), NUM_CANDIDATES_PER_FACE)
-        state.center_viewpoint_records = list(
-            state.viewpoint_records[:len(center_vps)])
-        normal_line_objects.extend(line_objs)
-        state.coordinate_systems.extend(coord_sys)
-
+    def success(result):
+        if cancelled.is_set():
+            set_status_message(tr("message.viewpoints.cancelled"))
+            return
+        if (workstation != state.workstation_id or faces != tuple(state.current_faces)
+                or parameters != state.viewpoint_parameters):
+            return
+        targets, records = result
+        _commit_viewpoint_batch(targets, parameters, records)
         _do_render()
-        print("Candidate viewpoints generated: {} (including {} centres)".format(
-            len(all_vps), len(center_vps)))
-        _record_operation("generate_candidate_viewpoints", {
-            "candidates_per_face": NUM_CANDIDATES_PER_FACE,
-            "viewpoint_distance": VIEWPOINT_DISTANCE,
-            "zenith_angle_deg": ZENITH_ANGLE_DEG,
-        }, summary="{} viewpoints".format(len(all_vps)))
-        _update_workflow(tr(
-            "message.candidate_viewpoints.complete", count=len(all_vps)))
-    except Exception as e:
-        print("Error generating candidate viewpoints: {}".format(str(e)))
-        traceback.print_exc()
+        _record_operation("generate_candidate_viewpoints", dict(asdict(parameters), distance=VIEWPOINT_DISTANCE),
+                          summary="{} viewpoints".format(len(records)))
+        _update_workflow(tr("message.candidate_viewpoints.complete", count=len(records)))
+
+    def failure(error):
+        if cancelled.is_set():
+            set_status_message(tr("message.viewpoints.cancelled"))
+        else:
+            _viewpoint_error(error)
+
+    run_background_task(tr("action.generate_candidate_viewpoints"), tr("message.viewpoints.generating"),
+                        work, success, failure, cancel_event=cancelled)
 
 
 def filter_optimal_viewpoints(event=None):
-    if not state.current_faces:
-        show_topmost_message(tr("common.prompt"), tr("message.require.segment"))
-        return
-    if not state.face_centers:
-        show_topmost_message(tr("common.prompt"), tr("message.require.centers"))
-        return
-    if not _confirm_viewpoint_rebuild():
+    if not _ready_for_viewpoint_changes():
         return
     try:
-        state.invalidate_after_optimal_viewpoints()
-        state.optimal_viewpoints.clear()
-        state.optimal_viewpoints_with_pose.clear()
-        state.optimal_viewpoint_records.clear()
+        legacy_faces = [str(i) for i, face in enumerate(state.current_faces, 1)
+                        if is_surface_patch(face) and face.viewpoint_samples is None]
+        if legacy_faces:
+            raise ValueError(tr("message.viewpoints.resplit", faces=", ".join(legacy_faces)))
+        targets = _collect_face_targets()
+        samples = targets[2]
+        invalid_faces = [str(i) for i, points in enumerate(samples, 1)
+                         if points is None or len(points) != SAMPLES_PER_FACE]
+        if invalid_faces:
+            raise ValueError(tr("message.viewpoints.samples_failed", faces=", ".join(invalid_faces)))
 
-        if not state.view_points:
-            generate_candidate_viewpoints()
-        if not state.view_points:
-            show_topmost_message(
-                tr("common.prompt"), tr("message.viewpoints.none"))
-            return
+        records = state.viewpoint_records
+        regenerate = state.viewpoint_batch_parameters is None or not records
+        if regenerate:
+            parameters = state.viewpoint_parameters
+            if state.center_view_points and len(state.view_points) == len(state.center_view_points):
+                parameters = ViewpointParameters(num_candidates=0)
+            records = _make_viewpoint_batch(state.current_faces, targets, parameters)
+        groups = group_viewpoint_records(records)
+        if set(groups) != set(range(len(samples))):
+            raise ValueError(tr("message.viewpoints.incomplete"))
+        best = [rank_viewpoints(groups[index], points)[0].record for index, points in enumerate(samples)]
 
-        num_faces = len(state.current_faces)
-        all_with_pose = state.view_points_with_pose
-
-        for face_idx in range(num_faces):
-            face_center = state.face_centers[face_idx]
-
-            if all_with_pose:
-                candidates = ordered_face_candidates(
-                    all_with_pose, face_idx, num_faces, NUM_CANDIDATES_PER_FACE)
-                candidate_records = ordered_face_candidates(
-                    state.viewpoint_records, face_idx, num_faces, NUM_CANDIDATES_PER_FACE)
-            else:
-                candidates = []
-                candidate_records = []
-                for vp in state.view_points:
-                    d = point_distance(vp, face_center)
-                    if abs(d - VIEWPOINT_DISTANCE) < 50:
-                        normal = calculate_face_normal(state.current_faces[face_idx])
-                        pose = calculate_viewpoint_pose(vp, normal, face_center)
-                        candidates.append((vp, pose))
-
-            if not candidates:
-                print("Face {} has no candidate viewpoints".format(face_idx))
-                continue
-
-            best_vp, best_pose = choose_closest_to_distance(
-                candidates, face_center, VIEWPOINT_DISTANCE, point_distance)
-            best_index = candidates.index((best_vp, best_pose)) if candidates else -1
-            best_record = None
-            if candidate_records and 0 <= best_index < len(candidate_records):
-                best_record = candidate_records[best_index]
-            elif state.viewpoint_records:
-                best_record = state.viewpoint_records[face_idx]
-            if best_record is None:
-                best_record = ViewpointRecord(
-                    point=best_vp, pose=best_pose, face_index=face_idx,
-                    kind="optimal", global_index=face_idx, candidate_index=0)
-
-            state.optimal_viewpoints.append(best_vp)
-            state.optimal_viewpoints_with_pose.append((best_vp, best_pose))
-            state.optimal_viewpoint_records.append(best_record)
-
+        if regenerate:
+            _commit_viewpoint_batch(targets, parameters, records)
+        else:
+            state.invalidate_after_optimal_viewpoints()
+        state.optimal_viewpoint_records = best
+        state.optimal_viewpoints = [record.point for record in best]
+        state.optimal_viewpoints_with_pose = [(record.point, record.pose) for record in best]
         _do_render()
-        print("Optimal viewpoints filtered: {}".format(len(state.optimal_viewpoints)))
-        _record_operation("filter_optimal_viewpoints",
-                          summary="{} selected".format(len(state.optimal_viewpoints)))
-        _update_workflow(tr(
-            "message.optimal_viewpoints.complete",
-            count=len(state.optimal_viewpoints)))
-    except Exception as e:
-        print("Error filtering optimal viewpoints: {}".format(str(e)))
-        traceback.print_exc()
+        _record_operation("filter_optimal_viewpoints", summary="{} selected".format(len(best)))
+        _update_workflow(tr("message.optimal_viewpoints.complete", count=len(best)))
+    except (RuntimeError, ValueError) as error:
+        _viewpoint_error(error)
 
 
 # ---------------------------------------------------------------------------
@@ -2051,12 +2026,9 @@ def repair_ur10_reachability_failures(event=None):
             type="warning")
         return
     try:
-        if len(state.viewpoint_records) != len(state.view_points_with_pose):
-            state.viewpoint_records = build_viewpoint_records(
-                state.view_points_with_pose, len(state.current_faces),
-                NUM_CANDIDATES_PER_FACE)
-            state.center_viewpoint_records = list(
-                state.viewpoint_records[:len(state.current_faces)])
+        candidates = candidate_records_for_state(state)
+        if len(candidates) != len(state.view_points_with_pose):
+            raise ValueError(tr("message.viewpoints.incomplete"))
         if len(state.optimal_viewpoint_records) != len(state.optimal_viewpoints_with_pose):
             state.optimal_viewpoint_records = _resolve_optimal_viewpoint_records()
         records, pose_metadata = _ordered_pose_records()
@@ -2109,10 +2081,9 @@ def repair_ur10_reachability_failures(event=None):
             optimal_viewpoints=state.optimal_viewpoints,
             optimal_viewpoints_with_pose=state.optimal_viewpoints_with_pose,
             optimal_viewpoint_records=state.optimal_viewpoint_records,
-            candidate_records=state.viewpoint_records,
+            candidate_records=candidates,
             evaluate_fn=evaluate_source_records,
-            face_count=len(state.current_faces),
-            candidates_per_face=NUM_CANDIDATES_PER_FACE)
+            face_count=len(state.current_faces))
         return {"status": "repaired", "result": repair_result}
 
     def on_success(payload):
@@ -2651,7 +2622,12 @@ def run():
         "View", lambda: _run_ui_command(lambda:
             _workspace_ui.configure_local_frames(lambda: _do_render(fit_all=False))),
         "action.configure_local_frames")
+    _add_translated_action("View", lambda: _toggle_panel(
+        "RelativeViewpointPoseDock", _scene_tree.frames.pose_dock.show), "viewpoints.pose.title")
+    _add_translated_action("View", lambda: _toggle_panel(
+        "ViewpointScoresDock", _scene_tree.frames.score_dock.show), "viewpoints.score.title")
     _add_translated_menu("Settings", "ribbon.settings")
+    _add_translated_action("Settings", set_viewpoint_parameters, "action.configure_viewpoints")
     _add_translated_action("Settings", lambda: _workspace_ui.configure_favorites(),
                            "action.configure_favorites")
     _add_translated_action("Settings", lambda: _run_ui_command(_configure_shortcuts),
@@ -2709,7 +2685,8 @@ def run():
     _scene_tree = SceneTree(
         QtCore, QtGui, QtWidgets, window, _set_layer_visibility, _set_path_point_visibility,
         _apply_scene_pose, lambda index, draft: _point_overlay.show(state, index, draft),
-        _locate_path_point, _workstation_busy)
+        _locate_path_point, _workstation_busy,
+        lambda frames, samples: _viewpoint_overlay.show(frames, samples, state.workpiece_coordinate_system_size))
     _workspace_ui.can_change_layout = _resolve_pose_draft
     for key in LAYER_ACTIONS:
         actions_by_key[key].setCheckable(True)
@@ -2731,7 +2708,9 @@ def run():
             lambda: display.View.Camera().Direction())
     for key, dock_name in (("action.create_workflow_panel", "WorkflowStatusDock"),
                            ("action.create_layer_panel", "SceneTreeDock"),
-                           ("action.create_operation_panel", "OperationHistoryDock")):
+                           ("action.create_operation_panel", "OperationHistoryDock"),
+                           ("viewpoints.pose.title", "RelativeViewpointPoseDock"),
+                           ("viewpoints.score.title", "ViewpointScoresDock")):
         dock = get_main_window().findChild(QtWidgets.QDockWidget, dock_name)
         related = [item for item in _translated_actions
                    if item.property("i18n_key") == key]

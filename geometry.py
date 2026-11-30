@@ -229,8 +229,8 @@ def display_workpiece_coordinate_system(display, shape=None, size=None):
         print("Error creating workpiece coordinate system: {}".format(str(e)))
         return None
 
-def display_coordinate_system(display, position, normal, size=50.0, center=None,
-                              update=True, style=None):
+def display_coordinate_system(display, position, normal=None, size=50.0, center=None,
+                              update=True, style=None, orientation=None):
     """Display a small trihedron at *position* and return its AIS handle.
 
     Parameters
@@ -244,8 +244,13 @@ def display_coordinate_system(display, position, normal, size=50.0, center=None,
         towards *center*.
     """
     try:
-        z_vec = _compute_z_axis(position, normal, center)
-        x_vec = _orthogonal_x(z_vec)
+        if orientation is None:
+            z_vec = _compute_z_axis(position, normal, center)
+            x_vec = _orthogonal_x(z_vec)
+        else:
+            from pose_transform import quaternion_to_rotation
+            rotation = quaternion_to_rotation(orientation)
+            z_vec, x_vec = gp_Vec(*rotation[:, 2]), gp_Vec(*rotation[:, 0])
 
         ax2 = gp_Ax2(position, gp_Dir(z_vec), gp_Dir(x_vec))
         axis_placement = Geom_Axis2Placement(ax2)
@@ -292,17 +297,8 @@ def _compute_z_axis(position, normal, center):
 
 def _orthogonal_x(z_vec):
     """Gram-Schmidt: find an X axis perpendicular to *z_vec*."""
-    ref = gp_Vec(1, 0, 0)
-    if abs(ref.Dot(z_vec)) > 0.999:
-        ref = gp_Vec(0, 1, 0)
-    proj = gp_Vec(z_vec.X() * ref.Dot(z_vec),
-                   z_vec.Y() * ref.Dot(z_vec),
-                   z_vec.Z() * ref.Dot(z_vec))
-    x = ref - proj
-    if x.Magnitude() > 0:
-        x.Normalize()
-        return x
-    return gp_Vec(1, 0, 0)
+    from viewpoint_sampling import tangent_x
+    return tangent_x(z_vec)
 
 
 # ---------------------------------------------------------------------------

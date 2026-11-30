@@ -5,6 +5,21 @@ from dataclasses import dataclass
 VIEWPOINT_DISTANCE = 300.0
 NUM_CANDIDATES_PER_FACE = 6
 ZENITH_ANGLE_DEG = 10.0
+MAX_TILTED_VIEWPOINTS = 36
+
+
+@dataclass(frozen=True)
+class ViewpointParameters:
+    num_candidates: int = NUM_CANDIDATES_PER_FACE
+    zenith_deg: float = ZENITH_ANGLE_DEG
+    azimuth_start_deg: float = 0.0
+
+    def __post_init__(self):
+        if type(self.num_candidates) is not int or not 0 <= self.num_candidates <= MAX_TILTED_VIEWPOINTS:
+            raise ValueError("Invalid tilted viewpoint count")
+        minimum = 0.1 if self.num_candidates else 0.0
+        if not minimum <= self.zenith_deg <= 89.9 or not 0 <= self.azimuth_start_deg < 360:
+            raise ValueError("Invalid viewpoint angles")
 
 # Nominal scanner data. Associating this section with the stand-off distance,
 # symmetric depth and proportional section growth are modeling assumptions.

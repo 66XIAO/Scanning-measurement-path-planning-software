@@ -25,11 +25,11 @@ from geometry import (
     display_coordinate_system,
     display_workpiece_coordinate_system,
 )
-from config import NUM_CANDIDATES_PER_FACE
 from patch_geometry import is_patch_record as is_surface_patch
 from curvature_segmentation import is_adaptive_patch
 from workers import supports_background_occ_objects
 from pose_transform import quaternion_to_rotation
+from viewpoints import calculate_viewpoint_pose
 
 
 LEGACY_OCC_SAFE_RENDERING = not supports_background_occ_objects(
@@ -165,7 +165,8 @@ def render_scene(display, vis, current_shape, current_faces,
                  workpiece_coordinate_system_objects, coordinate_systems,
                  optimal_path_objects,
                  sensor_volume_objects, obb_visualizations,
-                 fit_all=True, selected_face=None, local_frame_style=None):
+                 fit_all=True, selected_face=None, local_frame_style=None,
+                 viewpoint_records=()):
     """Redraw the entire scene from current state and visibility flags.
 
     All mutable collection handles are cleared and re-populated in-place so
@@ -236,45 +237,39 @@ def render_scene(display, vis, current_shape, current_faces,
                 if i < len(current_faces):
                     normal = face_normals[i] if i < len(face_normals) else calculate_face_normal(current_faces[i])
                     tri = display_coordinate_system(
-                        display, center, normal,
+                        display, center,
                         size=local_frame_style["face_center_size"] if local_frame_style else 10.0,
-                        update=False, style=local_frame_style)
+                        update=False, style=local_frame_style,
+                        orientation=calculate_viewpoint_pose(center, normal))
                     if tri:
                         coordinate_systems.append(tri)
 
         # --- normal lines ---
         if vis.normal_lines:
-            for i in range(min(len(face_centers), len(center_view_points))):
-                edge = BRepBuilderAPI_MakeEdge(face_centers[i], center_view_points[i])
-                display.DisplayShape(edge.Edge(), color=CANDIDATE, update=False)
+            if viewpoint_records:
+                pairs = ((face_centers[record.face_index], record.point) for record in viewpoint_records
+                         if record.candidate_index == 0 and 0 <= record.face_index < len(face_centers))
+            else:
+                pairs = zip(face_centers, center_view_points)
+            for center, view in pairs:
+                edge = BRepBuilderAPI_MakeEdge(center, view)
+                if edge.IsDone():
+                    display.DisplayShape(edge.Edge(), color=CANDIDATE, update=False)
 
         # --- viewpoints ---
-        num_centers = len(face_centers)
         if vis.all_viewpoints:
-            for i in range(min(num_centers, len(center_view_points))):
-                vp = center_view_points[i]
-                display.DisplayShape(vp, color=CANDIDATE, update=False)
-                if i < len(current_faces) and i < len(face_centers):
-                    normal = face_normals[i] if i < len(face_normals) else calculate_face_normal(current_faces[i])
-                    tri = display_coordinate_system(
-                        display, vp, normal,
-                        size=local_frame_style["center_view_size"] if local_frame_style else 8.0,
-                        center=face_centers[i], update=False, style=local_frame_style)
-                    if tri:
-                        coordinate_systems.append(tri)
-
-            for i in range(num_centers, len(view_points)):
-                vp = view_points[i]
-                display.DisplayShape(vp, color=SENSOR, update=False)
-                face_idx = (i - num_centers) // NUM_CANDIDATES_PER_FACE
-                if face_idx < len(current_faces) and face_idx < len(face_centers):
-                    normal = face_normals[face_idx] if face_idx < len(face_normals) else calculate_face_normal(current_faces[face_idx])
-                    tri = display_coordinate_system(
-                        display, vp, normal,
-                        size=local_frame_style["candidate_view_size"] if local_frame_style else 6.0,
-                        center=face_centers[face_idx], update=False, style=local_frame_style)
-                    if tri:
-                        coordinate_systems.append(tri)
+            for record in viewpoint_records:
+                center = record.candidate_index == 0
+                display.DisplayShape(record.point, color=CANDIDATE if center else SENSOR, update=False)
+                size_key = "center_view_size" if center else "candidate_view_size"
+                size = local_frame_style[size_key] if local_frame_style else (8.0 if center else 6.0)
+                tri = display_coordinate_system(display, record.point, size=size, update=False,
+                                                style=local_frame_style, orientation=record.pose)
+                if tri:
+                    coordinate_systems.append(tri)
+            if not viewpoint_records:
+                for point in view_points or center_view_points:
+                    display.DisplayShape(point, color=CANDIDATE, update=False)
         # --- optimal viewpoints (always drawn on top when flag set) ---
         if vis.optimal_viewpoints:
             for index, vp in enumerate(optimal_viewpoints):
@@ -394,4 +389,46 @@ class PathPointOverlay:
             for item in self.objects:
                 context.Display(item, False)
                 context.Deactivate(item)
+        self.display.Repaint()
+
+
+class ViewpointInspectionOverlay:
+    def __init__(self, display):
+        self.display = display
+        self.objects = []
+
+    def clear(self):
+        for item in self.objects:
+            self.display.Context.Remove(item, False)
+        self.objects.clear()
+
+    def show(self, frames, samples, frame_size):
+        if not self.objects and not any(frames) and not samples:
+            return
+        self.clear()
+
+        def marker(point, color, size):
+            item = AIS_Point(Geom_CartesianPoint(point))
+            item.SetMarker(Aspect_TOM_O_PLUS)
+            item.Attributes().SetPointAspect(Prs3d_PointAspect(Aspect_TOM_O_PLUS, color, size))
+            return item
+
+        for frame, color in zip(frames, (CENTER, SELECTED)):
+            if frame is None:
+                continue
+            point = gp_Pnt(*frame.point)
+            rotation = quaternion_to_rotation(frame.orientation)
+            placement = gp_Ax2(point, gp_Dir(*rotation[:, 2]), gp_Dir(*rotation[:, 0]))
+            axes = AIS_Trihedron(Geom_Axis2Placement(placement))
+            axes.SetSize(max(12.0, frame_size * 0.45))
+            axes.SetInfiniteState(True)
+            axes.SetTextColor(color)
+            self.objects.extend((axes, marker(point, color, 5.0)))
+
+        for coordinate in samples:
+            self.objects.append(marker(gp_Pnt(*coordinate), SENSOR, 4.0))
+        for item in self.objects:
+            item.SetZLayer(Graphic3d_ZLayerId_Topmost)
+            self.display.Context.Display(item, False)
+            self.display.Context.Deactivate(item)
         self.display.Repaint()

@@ -1,17 +1,15 @@
-"""Viewpoint generation and pose computation.
-
-All functions are *pure* — they receive geometry data as arguments and return
-results without touching any global state or the OCC viewer.
-"""
+"""Generate, group and score scanner viewpoints."""
 
 import math
+from dataclasses import dataclass
 from OCC.Core.gp import (
-    gp_Pnt, gp_Vec, gp_Dir, gp_Ax1, gp_Ax3, gp_Trsf,
+    gp_Pnt, gp_Vec, gp_Dir, gp_Ax3, gp_Trsf,
 )
 from OCC.Display.OCCViewer import rgb_color
 
 from geometry import generate_viewpoint, calculate_face_normal, display_coordinate_system
-from config import VIEWPOINT_DISTANCE, NUM_CANDIDATES_PER_FACE, ZENITH_ANGLE_DEG
+from config import VIEWPOINT_DISTANCE, NUM_CANDIDATES_PER_FACE, ZENITH_ANGLE_DEG, ViewpointParameters
+from viewpoint_sampling import SAMPLES_PER_FACE, tangent_x
 
 
 # ---------------------------------------------------------------------------
@@ -30,10 +28,7 @@ def calculate_viewpoint_pose(viewpoint, normal, center=None):
     """
     try:
         z_vec = _pose_z_axis(viewpoint, normal, center)
-        x_vec = _pose_x_axis(z_vec)
-        y_vec = z_vec.Crossed(x_vec)
-        if y_vec.Magnitude() > 0:
-            y_vec.Normalize()
+        x_vec = tangent_x(z_vec)
 
         local_cs = gp_Ax3(viewpoint, gp_Dir(z_vec), gp_Dir(x_vec))
         world_cs = gp_Ax3(gp_Pnt(), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0))
@@ -62,20 +57,6 @@ def _pose_z_axis(viewpoint, normal, center):
         return gp_Vec(x, y, z).Normalized()
     except Exception:
         return gp_Vec(0, 0, 1).Normalized()
-
-
-def _pose_x_axis(z_vec):
-    ref = gp_Vec(1, 0, 0)
-    if abs(ref.Dot(z_vec)) > 0.999:
-        ref = gp_Vec(0, 1, 0)
-    proj = gp_Vec(z_vec.X() * ref.Dot(z_vec),
-                   z_vec.Y() * ref.Dot(z_vec),
-                   z_vec.Z() * ref.Dot(z_vec))
-    x = ref - proj
-    if x.Magnitude() > 0:
-        x.Normalize()
-        return x
-    return gp_Vec(1, 0, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -138,7 +119,7 @@ def build_candidate_viewpoints(display, faces, centers, normals,
                                distance=VIEWPOINT_DISTANCE,
                                num_candidates=NUM_CANDIDATES_PER_FACE,
                                zenith_deg=ZENITH_ANGLE_DEG,
-                               render=True):
+                               render=True, azimuth_start_deg=0.0):
     """Generate center + *num_candidates* tilted viewpoints per face.
 
     Returns
@@ -153,14 +134,13 @@ def build_candidate_viewpoints(display, faces, centers, normals,
     coord_systems = []
 
     count = min(len(faces), len(centers))
+    ViewpointParameters(num_candidates, zenith_deg, azimuth_start_deg)
     zenith_rad = math.radians(zenith_deg)
 
     for i in range(count):
         center = centers[i]
         main_normal = normals[i] if i < len(normals) else calculate_face_normal(faces[i])
-        if main_normal.Magnitude() > 0:
-            main_normal = gp_Vec(main_normal.X(), main_normal.Y(), main_normal.Z())
-            main_normal.Normalize()
+        main_normal = main_normal.Normalized()
 
         # --- centre viewpoint ---
         cv = generate_viewpoint(center, main_normal, distance)
@@ -184,42 +164,24 @@ def build_candidate_viewpoints(display, faces, centers, normals,
                 normal_line_objects.append(lo)
 
         # --- tilted candidates ---
-        x_vec = _perpendicular_vector(main_normal)
-        x_rot_axis = gp_Ax1(center, gp_Dir(x_vec))
-        z_rot_axis = gp_Ax1(center, gp_Dir(main_normal))
+        x_vec = tangent_x(main_normal)
+        y_vec = main_normal.Crossed(x_vec)
+        axial = main_normal.Multiplied(math.cos(zenith_rad))
+        radial = math.sin(zenith_rad)
 
         for az_idx in range(num_candidates):
-            az_deg = 360.0 / num_candidates * az_idx
+            az_deg = azimuth_start_deg + 360.0 / num_candidates * az_idx
             az_rad = math.radians(az_deg)
-            try:
-                r1 = gp_Trsf()
-                r1.SetRotation(x_rot_axis, zenith_rad)
-                r2 = gp_Trsf()
-                r2.SetRotation(z_rot_axis, az_rad)
-                combined = gp_Trsf()
-                combined.Multiply(r2)
-                combined.Multiply(r1)
-
-                rot_normal = gp_Vec(main_normal.X(), main_normal.Y(), main_normal.Z())
-                rot_normal.Transform(combined)
-                if rot_normal.Magnitude() > 0:
-                    rot_normal.Normalize()
-
-                cand = generate_viewpoint(center, rot_normal, distance)
-                all_non_center_vps.append(cand)
-
-                cp2 = calculate_viewpoint_pose(cand, rot_normal, center)
-                non_center_poses.append(cp2)
-
-                if render:
-                    display.DisplayShape(
-                        cand, color=rgb_color(0, 0.5, 0.5), update=False)
-                    tri2 = display_coordinate_system(
-                        display, cand, rot_normal, size=6.0, center=center)
-                    if tri2:
-                        coord_systems.append(tri2)
-            except Exception as e:
-                print("Error generating candidate viewpoint: {}".format(str(e)))
+            rot_normal = (axial + x_vec.Multiplied(radial * math.cos(az_rad))
+                          + y_vec.Multiplied(radial * math.sin(az_rad)))
+            cand = generate_viewpoint(center, rot_normal, distance)
+            all_non_center_vps.append(cand)
+            non_center_poses.append(calculate_viewpoint_pose(cand, rot_normal, center))
+            if render:
+                display.DisplayShape(cand, color=rgb_color(0, 0.5, 0.5), update=False)
+                tri2 = display_coordinate_system(display, cand, rot_normal, size=6.0, center=center)
+                if tri2:
+                    coord_systems.append(tri2)
 
     # Merge: centres first, then non-centres
     all_vps = list(all_center_vps) + list(all_non_center_vps)
@@ -229,45 +191,38 @@ def build_candidate_viewpoints(display, faces, centers, normals,
     return all_vps, all_with_pose, all_center_vps, normal_line_objects, coord_systems
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _perpendicular_vector(normal):
-    """Return a unit vector perpendicular to *normal*."""
-    if abs(normal.X()) < abs(normal.Y()):
-        ref = gp_Vec(1, 0, 0)
-    else:
-        ref = gp_Vec(0, 1, 0)
-    dot = ref.Dot(normal)
-    proj = gp_Vec(normal.X() * dot, normal.Y() * dot, normal.Z() * dot)
-    v = ref - proj
-    if v.Magnitude() > 0:
-        v.Normalize()
-        return v
-    return gp_Vec(1, 0, 0)
+def group_viewpoint_records(records):
+    groups = {}
+    for record in records:
+        groups.setdefault(record.face_index, []).append(record)
+    for group in groups.values():
+        group.sort(key=lambda record: record.candidate_index)
+    return groups
 
 
-# ---------------------------------------------------------------------------
-# Filtering helpers
-# ---------------------------------------------------------------------------
-
-def ordered_face_candidates(records, face_index, face_count,
-                            candidates_per_face=NUM_CANDIDATES_PER_FACE):
-    """Extract centre + non-centre candidate records for one face."""
-    result = []
-    if face_index < len(records):
-        result.append(records[face_index])
-    start = face_count + face_index * candidates_per_face
-    end = start + candidates_per_face
-    result.extend(records[start:end])
-    return result
+@dataclass(frozen=True)
+class ViewpointScore:
+    record: object
+    distances: tuple
+    deviations: tuple
+    total: float
 
 
-def choose_closest_to_distance(candidates, face_center, target_distance,
-                               distance_fn):
-    """Pick the candidate whose viewpoint is closest to *target_distance*."""
-    if not candidates:
-        return None
-    return min(candidates,
-               key=lambda item: abs(distance_fn(item[0], face_center) - target_distance))
+def rank_viewpoints(records, samples):
+    if samples is None or len(samples) != SAMPLES_PER_FACE:
+        raise ValueError("Nine valid face samples are required")
+    scores = []
+    for record in records:
+        distances = tuple(math.dist(record.point.Coord(), sample) for sample in samples)
+        deviations = tuple(abs(distance - VIEWPOINT_DISTANCE) for distance in distances)
+        scores.append(ViewpointScore(record, distances, deviations, math.fsum(deviations)))
+    scores.sort(key=lambda score: score.total)
+    ranked = []
+    start = 0
+    while start < len(scores):
+        end = start + 1
+        while end < len(scores) and scores[end].total - scores[start].total <= 1e-6:
+            end += 1
+        ranked.extend(sorted(scores[start:end], key=lambda score: score.record.candidate_index))
+        start = end
+    return ranked

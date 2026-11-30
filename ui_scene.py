@@ -3,6 +3,11 @@
 from i18n import tr
 from path_point_edit import fixed_xyz_angles, fixed_xyz_quaternion, path_point_pose
 from ui_theme import load_icon
+from reachability_repair import candidate_records_for_state
+from ui_viewpoints import (
+    InspectableFrame, ViewpointInspector, candidate_face_label, candidate_label, viewpoint_frame,
+)
+from viewpoints import calculate_viewpoint_pose, group_viewpoint_records
 
 
 LAYER_GROUPS = (
@@ -278,7 +283,7 @@ class PathPointEditor:
 
 class SceneTree:
     def __init__(self, core, gui, widgets, window, set_visibility, set_point_visibility,
-                 apply_pose, draw_overlay, locate_point, is_busy):
+                 apply_pose, draw_overlay, locate_point, is_busy, draw_viewpoint_overlay=None):
         self.qt = core.Qt
         self.widgets = widgets
         self.window = window
@@ -290,6 +295,12 @@ class SceneTree:
         self.identity = None
         self.route = ()
         self.selected = None
+        self.frame_role = int(core.Qt.UserRole) + 1
+        self.frame_items = {}
+        self.frame_identity = None
+        self.frame_groups = {}
+        self.marked_frames = set()
+        self.frames = None
 
         class Tree(widgets.QTreeWidget):
             def drawBranches(tree, painter, rect, index):
@@ -437,6 +448,9 @@ class SceneTree:
         self.tree.currentItemChanged.connect(self._select)
         self.tree.itemDoubleClicked.connect(lambda item, col: self._inspect(item) if col == 0 else None)
         self.tree.customContextMenuRequested.connect(self._menu)
+        if draw_viewpoint_overlay is not None:
+            self.frames = ViewpointInspector(core, widgets, window, draw_viewpoint_overlay,
+                                             self._mark_frame_items)
         self.retranslate()
 
     def retranslate(self):
@@ -456,6 +470,10 @@ class SceneTree:
         if self.route:
             self.layers["optimal_viewpoints"].setText(0, tr("scene.path_points", count=len(self.route)))
         self.editor.retranslate()
+        if self.frames is not None:
+            self.frames.retranslate()
+            if self.state is not None:
+                self._sync_frames(self.state, retranslate=True)
         if self.state is not None:
             self.sync(self.state)
 
@@ -506,6 +524,9 @@ class SceneTree:
             else:
                 visibility = "hidden" if index in state.hidden_path_points else "visible"
             self._set_eye(item, visibility)
+        if self.frames is not None:
+            self._sync_frames(state)
+            self.frames.sync_scores(state, self.frame_groups)
         self._filter()
         if self.editor.token is not None:
             pose = path_point_pose(state, self.selected)
@@ -514,19 +535,112 @@ class SceneTree:
                 self.editor.load((*identity, self.selected), label, pose)
         self.editor._update_controls()
 
+    def _sync_frames(self, state, retranslate=False):
+        identity = (state.workstation_id, id(state.current_shape), id(state.face_centers),
+                    id(state.viewpoint_records), id(state.center_viewpoint_records),
+                    len(state.face_centers), len(state.view_points))
+        if self.frame_identity == identity and not retranslate:
+            return
+        same_batch = self.frame_identity == identity
+        candidate_layer = self.layers["all_viewpoints"]
+        current = self.tree.currentItem()
+        current_key = current.data(0, self.frame_role) if same_batch and current is not None else None
+        expanded = set()
+        if same_batch:
+            expanded = {child.data(0, self.frame_role) for child in
+                        (candidate_layer.child(i) for i in range(candidate_layer.childCount()))
+                        if child.isExpanded()}
+        self.frame_identity = identity
+        self.frame_groups = group_viewpoint_records(candidate_records_for_state(state))
+        self.frame_items.clear()
+        self.marked_frames.clear()
+        frames = {}
+        blocked = self.tree.blockSignals(True)
+        try:
+            for name in ("face_centers", "all_viewpoints"):
+                self.layers[name].takeChildren()
+
+            def add_frame(key, item, frame):
+                item.setData(0, self.frame_role, key)
+                item.setToolTip(0, frame.name)
+                self.frame_items[key] = item
+                frames[key] = frame
+
+            workpiece = self.layers["workpiece_coordinate_system"]
+            workpiece.setData(0, self.frame_role, None)
+            if state.current_shape is not None:
+                add_frame(("workpiece",), workpiece,
+                          InspectableFrame(workpiece.text(0), (0, 0, 0), (1, 0, 0, 0)))
+
+            for index, (center, normal) in enumerate(zip(state.face_centers, state.face_normals)):
+                label = tr("viewpoints.tree.face_center", index=index + 1)
+                frame = viewpoint_frame(label, center, calculate_viewpoint_pose(center, normal))
+                item = self.widgets.QTreeWidgetItem(self.layers["face_centers"], [label])
+                item.setIcon(0, self.layers["face_centers"].icon(0))
+                if frame is not None:
+                    add_frame(("face", index), item, frame)
+
+            for index, records in sorted(self.frame_groups.items()):
+                label = candidate_face_label(index)
+                parent = self.widgets.QTreeWidgetItem(candidate_layer, [label])
+                group_key = "group", index
+                parent.setData(0, self.frame_role, group_key)
+                parent.setExpanded(group_key in expanded)
+                if current_key == group_key:
+                    self.tree.setCurrentItem(parent)
+                for record in records:
+                    name = candidate_label(record.candidate_index)
+                    item = self.widgets.QTreeWidgetItem(parent, [name])
+                    item.setIcon(0, self.layers["all_viewpoints"].icon(0))
+                    frame = viewpoint_frame(f"{label} · {name}", record.point, record.pose)
+                    if frame is not None:
+                        add_frame(("candidate", index, record.candidate_index), item, frame)
+            if current_key in self.frame_items:
+                self.tree.setCurrentItem(self.frame_items[current_key])
+        finally:
+            self.tree.blockSignals(blocked)
+        self.frames.clear_frames(frames, keep_selection=same_batch)
+
+    def _mark_frame_items(self):
+        if self.frames is None:
+            return
+        first, second = self.frames.keys()
+        current = {key for key in (first, second) if key is not None}
+        for key in current | self.marked_frames:
+            item = self.frame_items.get(key)
+            if item is None:
+                continue
+            label = self.frames.frames[key].name
+            if key[0] == "candidate":
+                label = candidate_label(key[2])
+            letters = ("A" if key == first else "") + ("B" if key == second else "")
+            item.setText(0, f"[{letters}] {label}" if letters else label)
+        self.marked_frames = current
+
+    def _select_scoring_face(self, key):
+        if self.frames is not None and key and key[0] in ("face", "group", "candidate"):
+            self.frames.select_face(key[1], key[2] if key[0] == "candidate" else None)
+
     def _filter(self):
         needle = self.search.text().strip().casefold()
         only_visible = self.visible_filter.isChecked()
+        face_number = None
         if needle.isdecimal():
-            needle = "p{:03d}".format(int(needle[:12]))
+            face_number = int(needle[:12])
+            needle = "p{:03d}".format(face_number)
 
         def show(item, ancestor_matches=False):
-            matched = ancestor_matches or not needle or needle in item.text(0).casefold()
+            key = item.data(0, self.frame_role)
+            number_matches = key and len(key) > 1 and face_number == key[1] + 1
+            matched = ancestor_matches or not needle or number_matches or needle in item.text(0).casefold()
             subtrees = [show(item.child(i), matched) for i in range(item.childCount())]
             if item.childCount() and item.data(0, self.qt.UserRole) is None:
                 visible = any(subtrees)
             else:
                 eye = item.data(1, self.qt.UserRole)
+                if key and key[0] in ("face", "candidate"):
+                    layer = "face_centers" if key[0] == "face" else "all_viewpoints"
+                    eye = self.layers[layer].data(1, self.qt.UserRole)
                 visible = (matched and (not only_visible or eye in ("visible", "mixed"))) or any(subtrees)
             item.setHidden(not visible)
             if needle and any(subtrees):
@@ -556,6 +670,7 @@ class SceneTree:
         value = item.data(0, self.qt.UserRole) if item is not None else None
         index = value if isinstance(value, int) else None
         if index == self.selected:
+            self._select_scoring_face(item.data(0, self.frame_role) if item is not None else None)
             return
         if not self.editor.resolve_draft():
             blocked = self.tree.blockSignals(True)
@@ -570,6 +685,7 @@ class SceneTree:
         else:
             self.editor.clear()
         self.refresh_overlay()
+        self._select_scoring_face(item.data(0, self.frame_role) if item is not None else None)
 
     def _load_editor(self):
         item = self.points[self.selected]
@@ -578,6 +694,13 @@ class SceneTree:
             self.editor.load(token, item.text(0), path_point_pose(self.state, self.selected))
 
     def _inspect(self, item, floating=False):
+        key = item.data(0, self.frame_role) if item is not None else None
+        if self.frames is not None and key:
+            self._select_scoring_face(key)
+            dock = self.frames.score_dock if key[0] != "workpiece" else self.frames.pose_dock
+            dock.show()
+            dock.raise_()
+            return
         index = item.data(0, self.qt.UserRole) if item is not None else None
         if not isinstance(index, int):
             return
@@ -594,6 +717,20 @@ class SceneTree:
 
     def _menu(self, location):
         item = self.tree.itemAt(location)
+        key = item.data(0, self.frame_role) if item is not None else None
+        if self.frames is not None and key:
+            menu = self.widgets.QMenu(self.tree)
+            reference = menu.addAction(tr("viewpoints.pose.set_reference")) if key in self.frames.frames else None
+            target = menu.addAction(tr("viewpoints.pose.set_target")) if key in self.frames.frames else None
+            score = menu.addAction(tr("viewpoints.score.title")) if key[0] != "workpiece" else None
+            action = (getattr(menu, "exec", None) or menu.exec_)(self.tree.viewport().mapToGlobal(location))
+            if action is not None:
+                if action is reference or action is target:
+                    self.frames.set_frame("A" if action is reference else "B", key)
+                elif action is score:
+                    self._inspect(item)
+            menu.deleteLater()
+            return
         index = item.data(0, self.qt.UserRole) if item is not None else None
         if not isinstance(index, int):
             return

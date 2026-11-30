@@ -29,12 +29,15 @@ geometry references, and path indices before returning a candidate state. The
 GUI commits that candidate only after validation and restores the prior state
 if display reconstruction fails.
 
-The current loader accepts versions 1 and 2. Version 2 adds independent
+The current loader accepts versions 1, 2 and 3. Version 2 adds independent
 curvature-adaptive regions, including source-face identity, representative UV,
-boundaries, geometry diagnostics, and saved detailed parameters. Archives with
-only the original region types are still written as version 1; archives containing
-`AdaptivePatch` records use version 2 and require the updated application.
-Older version-1-only applications reject version 2. The format is intended for compatible
+boundaries, geometry diagnostics, and saved detailed parameters. Version 3
+adds viewpoint generation settings, the parameters of the committed candidate
+batch, and nine-point scoring samples for trimmed regions and computed face
+centers. The writer uses version 3 when this data is present and retains
+version 1 or 2 for legacy-only data. Earlier releases reject newer archive
+versions. To score old mesh-grid or curvature regions without saved samples,
+segment the model again using the original settings. The format is intended for compatible
 PythonOCC/OpenCASCADE installations and does not promise arbitrary cross-OCC
 compatibility. RoboDK import/reachability data is retained as historical
 evidence only and must be revalidated against the live station.
@@ -58,7 +61,8 @@ embed a RoboDK station, provide autosave, or maintain revision history.
 
 - Persisted: model/source metadata, explicit BREP geometry and references,
   segmentation structures/parameters/diagnostics, centers and normals,
-  viewpoint poses and provenance, collision inputs/results, OBB definitions,
+  viewpoint poses, provenance, candidate parameters and scoring samples,
+  collision inputs/results, OBB definitions,
   path order/parameters/diagnostics, complete speed result, calibration,
   external-operation summaries, visibility, camera, and operation history.
 - Rebuilt after loading: viewer objects for model/patches, coordinate systems,
