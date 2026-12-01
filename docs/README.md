@@ -17,6 +17,8 @@
 
 ## Plans
 
+- [Phase 2 module reorganization and path migration](plans/PHASE2_REORGANIZATION_PLAN.md)
+- [Phase 3 application structure and release compatibility](plans/PHASE3_REORGANIZATION_PLAN.md)
 - [Next-phase research plan](plans/NEXT_PHASE_RESEARCH_PLAN.md)
 - [UI and path-smoothing implementation plan](plans/Plan_UI_Smoothing.md)
 - [Original refactoring plan](plans/Plan.txt)

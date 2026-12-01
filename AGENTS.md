@@ -4,6 +4,9 @@
 主要流程为 CAD 导入、曲面分割、视点生成与筛选、开放路径规划、速度规划、
 位姿变换及 RoboDK 可达性分析。总体介绍见 `README_zh-CN.md`，文档索引见 `docs/README.md`。
 
+文件整理方案见 `docs/plans/PHASE2_REORGANIZATION_PLAN.md` 和
+`docs/plans/PHASE3_REORGANIZATION_PLAN.md`。方案中的包目录是迁移目标，当前源码仍采用根目录平级导入。
+
 ## 主要入口
 
 - `main.py`：界面初始化与业务流程；`state.py`：应用状态和下游结果失效管理。
@@ -25,6 +28,8 @@
 
 在项目根目录使用 `start_software.cmd` 或 `run_integrated_app.ps1` 启动。
 `start_software.cmd --check` 仅检查运行环境。环境配置见 `docs/user/ENVIRONMENT_NOTES.md`。
+正常启动和 `-ValidateModel` 均在同一个 Python 进程内完成预检并继续运行。
+PowerShell 根据预检完成标记，只在预检阶段异常退出码为 `-1` 时重试一次。
 几何测试依赖 PythonOCC；阅读测试结果时注意相关测试可能因缺少 OCC 而跳过。
 配色回归见 `tests/test_ui_theme.py`，检查实际绘制的下拉项、选中项和帮助文本。
 Windows Qt 5 的离屏插件若没有加载字体，运行这些像素测试时将 `QT_QPA_FONTDIR` 指向系统 `Fonts` 目录。

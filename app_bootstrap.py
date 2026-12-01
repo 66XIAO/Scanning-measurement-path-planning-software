@@ -93,6 +93,7 @@ def main(argv=None):
     parser.add_argument("--v", type=int, default=7)
     parser.add_argument("--skip-check", action="store_true",
                         help=argparse.SUPPRESS)
+    parser.add_argument("--preflight-marker", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.check and args.skip_check:
         parser.error("--check and --skip-check cannot be used together")
@@ -100,6 +101,8 @@ def main(argv=None):
     if not args.skip_check:
         summary = preflight()
         _print_summary(summary)
+        if args.preflight_marker is not None:
+            args.preflight_marker.write_bytes(b"1")
     if args.check:
         return 0
     if args.check_model:

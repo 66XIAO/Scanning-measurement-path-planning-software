@@ -43,29 +43,37 @@ if ($env:SCANNING_APP_PYTHON_EXE) {
                        'python', '-X', 'faulthandler', $Bootstrap)
     Write-Host "Using Conda environment: $CondaEnvironment"
 }
-$PreflightArguments = $BaseArguments + @('--check')
-
-& $RuntimeCommand @PreflightArguments
-$PreflightExitCode = $LASTEXITCODE
-if ($PreflightExitCode -eq -1) {
-    Write-Warning 'Native CAD/GUI dependency preflight exited unexpectedly; retrying once.'
-    & $RuntimeCommand @PreflightArguments
-    $PreflightExitCode = $LASTEXITCODE
-}
-if ($PreflightExitCode -ne 0) {
-    throw "Application environment preflight failed with exit code $PreflightExitCode."
-}
+$LaunchArguments = $BaseArguments
 if ($CheckOnly) {
-    exit 0
+    $LaunchArguments += '--check'
+} elseif ($ValidateModel) {
+    $LaunchArguments += @('--check-model', $ValidateModel, '--u', $GridU, '--v', $GridV)
 }
 
-if ($ValidateModel) {
-    & $RuntimeCommand @($BaseArguments + @('--skip-check', '--check-model', $ValidateModel,
-                                          '--u', $GridU, '--v', $GridV))
-} else {
-    & $RuntimeCommand @($BaseArguments + @('--skip-check'))
-}
-$AppExitCode = $LASTEXITCODE
-if ($AppExitCode -ne 0) {
-    throw "Application start/runtime failed with exit code $AppExitCode."
+$PreflightMarker = $null
+try {
+    if (-not $CheckOnly) {
+        # Preflight shares the application process. Keep retries limited to that phase.
+        $PreflightMarker = [System.IO.Path]::GetTempFileName()
+        $LaunchArguments += @('--preflight-marker', $PreflightMarker)
+    }
+
+    & $RuntimeCommand @LaunchArguments
+    $AppExitCode = $LASTEXITCODE
+    if ($AppExitCode -eq -1 -and
+            ($CheckOnly -or (Get-Item -LiteralPath $PreflightMarker).Length -eq 0)) {
+        Write-Warning 'Native CAD/GUI dependency preflight exited unexpectedly; retrying once.'
+        & $RuntimeCommand @LaunchArguments
+        $AppExitCode = $LASTEXITCODE
+    }
+    if ($AppExitCode -ne 0) {
+        if ($CheckOnly -or (Get-Item -LiteralPath $PreflightMarker).Length -eq 0) {
+            throw "Application environment preflight failed with exit code $AppExitCode."
+        }
+        throw "Application start/runtime failed with exit code $AppExitCode."
+    }
+} finally {
+    if ($PreflightMarker) {
+        Remove-Item -LiteralPath $PreflightMarker -ErrorAction SilentlyContinue
+    }
 }
