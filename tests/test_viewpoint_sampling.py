@@ -2,10 +2,11 @@ import math
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Cut
-from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
 from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
 from OCC.Core.TopAbs import TopAbs_FACE
 from OCC.Core.TopExp import TopExp_Explorer
@@ -17,7 +18,8 @@ from pose_transform import quaternion_to_rotation
 from reachability_repair import build_viewpoint_records, candidate_records_for_state
 from state import AppState
 from ui_viewpoints import relative_frame_pose, viewpoint_frame
-from viewpoint_sampling import cad_face_target, tangent_x
+import viewpoint_sampling
+from viewpoint_sampling import TrimmedSurface, cad_face_target, tangent_x
 from viewpoints import build_candidate_viewpoints, calculate_viewpoint_pose, group_viewpoint_records, rank_viewpoints
 from workstation_io import capture_workstation, load_workstation, save_workstation
 
@@ -39,6 +41,24 @@ class ViewpointSamplingTests(unittest.TestCase):
         np.testing.assert_allclose(normal.Coord(), (0, 0, 1), atol=1e-6)
         expected = [(x, y, 0) for x in (15, 45, 75) for y in (15, 45, 75)]
         np.testing.assert_allclose(samples, expected, atol=1e-6)
+
+    def test_complex_face_sampling_filters_trim_edges_by_bounds(self):
+        maker = BRepBuilderAPI_MakeFace(gp_Pln(), 0, 90, 0, 90)
+        hole = BRepBuilderAPI_MakePolygon()
+        for index in range(12):
+            angle = -math.tau * index / 12
+            hole.Add(gp_Pnt(45 + 10 * math.cos(angle), 45 + 10 * math.sin(angle), 0))
+        hole.Close()
+        maker.Add(hole.Wire())
+        surface = TrimmedSurface(maker.Face())
+
+        with patch.object(viewpoint_sampling, "BRepClass_FaceClassifier",
+                          wraps=viewpoint_sampling.BRepClass_FaceClassifier) as classify:
+            self.assertEqual(tuple(surface.point((10, 10)).Coord()), (10, 10, 0))
+            with self.assertRaises(ValueError):
+                surface.point((45, 45))
+
+        self.assertEqual(classify.call_args_list[0].args[3:], (True,))
 
     def test_cylinder_center_and_scoring_points_are_on_surface(self):
         face = BRepBuilderAPI_MakeFace(gp_Cylinder(gp_Ax3(), 100), 0, math.pi / 2, 0, 80).Face()

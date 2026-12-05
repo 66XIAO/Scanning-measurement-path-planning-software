@@ -9,7 +9,8 @@ from OCC.Core.BRepGProp import brepgprop
 from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
 from OCC.Core.GeomAPI import GeomAPI_ProjectPointOnSurf
 from OCC.Core.GProp import GProp_GProps
-from OCC.Core.TopAbs import TopAbs_IN, TopAbs_ON
+from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_IN, TopAbs_ON
+from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopLoc import TopLoc_Location
 from OCC.Core.TopoDS import topods
 from OCC.Core.gp import gp_Pnt, gp_Pnt2d, gp_Vec
@@ -29,10 +30,25 @@ class TrimmedSurface:
         self.face = topods.Face(face)
         self.surface = BRepAdaptor_Surface(self.face)
         self.tolerance = max(BRep_Tool.Tolerance(self.face), 1e-9)
+        # OCC's bounding-box filter pays off for faces with many trim edges.
+        edges = TopExp_Explorer(self.face, TopAbs_EDGE)
+        for _ in range(10):
+            if not edges.More():
+                break
+            edges.Next()
+        self._use_trim_bounds = edges.More()
 
     def point(self, uv):
         u, v = map(float, uv)
-        classifier = BRepClass_FaceClassifier(self.face, gp_Pnt2d(u, v), self.tolerance)
+        query = gp_Pnt2d(u, v)
+        if self._use_trim_bounds:
+            try:
+                classifier = BRepClass_FaceClassifier(self.face, query, self.tolerance, True)
+            except TypeError:
+                # Older pythonOCC bindings only expose the three-argument overload.
+                self._use_trim_bounds = False
+        if not self._use_trim_bounds:
+            classifier = BRepClass_FaceClassifier(self.face, query, self.tolerance)
         if classifier.State() not in (TopAbs_IN, TopAbs_ON):
             raise ValueError("Sampling coordinate is outside the trimmed face")
         point = self.surface.Value(u, v)

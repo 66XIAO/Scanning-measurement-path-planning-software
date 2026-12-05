@@ -15,14 +15,44 @@ def point_distance(p1, p2):
 
 
 def build_distance_matrix(points):
-    n = len(points)
-    dist_matrix = np.zeros((n, n))
-    for i in range(n):
-        for j in range(i + 1, n):
-            distance = point_distance(points[i], points[j])
-            dist_matrix[i, j] = distance
-            dist_matrix[j, i] = distance
-    return dist_matrix
+    return _euclidean_distance_matrix(_coordinates(points))
+
+
+def _coordinates(points):
+    if isinstance(points, np.ndarray):
+        coords = np.asarray(points, dtype=float)
+    else:
+        coords = np.array([(p.X(), p.Y(), p.Z()) for p in points], dtype=float).reshape(-1, 3)
+    if coords.ndim != 2 or coords.shape[1] != 3 or not np.isfinite(coords).all():
+        raise ValueError("Path points must have three finite coordinates")
+    return coords
+
+
+def _euclidean_distance_matrix(coords):
+    # Avoid a temporary NxNx3 array while preserving accuracy for translated points.
+    n = len(coords)
+    distances = np.empty((n, n))
+    block = min(n, 128)
+    if block == 0:
+        return distances
+    scratch = np.empty((block, n))
+    x, y, z = coords.T
+    try:
+        with np.errstate(over="raise", invalid="raise"):
+            for start in range(0, n, block):
+                end = min(start + block, n)
+                rows = distances[start:end]
+                delta = scratch[:end - start]
+                np.subtract(x[start:end, None], x, out=rows)
+                np.square(rows, out=rows)
+                for axis in (y, z):
+                    np.subtract(axis[start:end, None], axis, out=delta)
+                    np.square(delta, out=delta)
+                    rows += delta
+                np.sqrt(rows, out=rows)
+    except FloatingPointError as exc:
+        raise ValueError("Path coordinates exceed the supported distance range") from exc
+    return distances
 
 
 def calculate_path_length(path, dist_matrix):
@@ -37,29 +67,17 @@ def solve_sequential_open_path(points):
 
 
 def solve_greedy_open_path(points):
-    n = len(points)
-    if n == 0:
-        return [], np.zeros((0, 0))
-
     dist_matrix = build_distance_matrix(points)
-    visited = [False] * n
+    n = len(dist_matrix)
+    if n == 0:
+        return [], dist_matrix
+    visited = np.zeros(n, dtype=bool)
     path = [0]
     visited[0] = True
-    current = 0
-
     for _ in range(n - 1):
-        next_point = -1
-        min_dist = float("inf")
-        for i in range(n):
-            if not visited[i] and dist_matrix[current][i] < min_dist:
-                min_dist = dist_matrix[current][i]
-                next_point = i
-        if next_point == -1:
-            break
+        next_point = int(np.argmin(np.where(visited, np.inf, dist_matrix[path[-1]])))
         path.append(next_point)
         visited[next_point] = True
-        current = next_point
-
     return path, dist_matrix
 
 
@@ -92,23 +110,11 @@ def run_abc_solver(points, config=None, cancel_event=None):
 # MSCGA — Multi-Strategy Combined Genetic Algorithm
 # ---------------------------------------------------------------------------
 
-def _mscga_create_distance_matrix(coords):
-    """Euclidean distance matrix from a numpy (N, 3) array."""
-    n = len(coords)
-    diff = coords[:, np.newaxis, :] - coords[np.newaxis, :, :]
-    return np.sqrt(np.sum(diff ** 2, axis=2))
-
-
 def _mscga_path_total(path, dist_matrix, closed=False):
     total = sum(dist_matrix[path[i], path[i + 1]] for i in range(len(path) - 1))
     if closed:
         total += dist_matrix[path[-1], path[0]]
     return total
-
-
-def _mscga_fitness(path, dist_matrix, closed=False):
-    d = _mscga_path_total(path, dist_matrix, closed)
-    return 1.0 / d if d > 0 else 0.0
 
 
 def _mscga_generate_population(pop_size, num_cities):
@@ -118,75 +124,45 @@ def _mscga_generate_population(pop_size, num_cities):
 
 # -- Crossover operators ----------------------------------------------------
 
-def _mscga_fill_child(child, parent, start, end):
-    size = len(child)
-    current_pos = (end + 1) % size
-    fill_pos = (end + 1) % size
-    for _ in range(size):
-        city = parent[current_pos]
-        if city not in child:
-            child[fill_pos] = city
-            fill_pos = (fill_pos + 1) % size
-        current_pos = (current_pos + 1) % size
-
-
 def _mscga_ordered_crossover(p1, p2):
-    size = len(p1)
-    c1, c2 = [-1] * size, [-1] * size
-    s, e = sorted(random.sample(range(size), 2))
-    c1[s:e + 1] = p1[s:e + 1]
-    c2[s:e + 1] = p2[s:e + 1]
-    _mscga_fill_child(c1, p2, s, e)
-    _mscga_fill_child(c2, p1, s, e)
-    return c1, c2
+    start, end = sorted(random.sample(range(len(p1)), 2))
+    end += 1
+    segment = p1[start:end]
+    reserved = set(segment)
+    fill = [city for city in p2[end:] + p2[:end] if city not in reserved]
+    split = len(p1) - end
+    return fill[split:] + segment + fill[:split]
 
 
 def _mscga_pmx_crossover(p1, p2):
-    size = len(p1)
-    c1, c2 = [-1] * size, [-1] * size
-    s, e = sorted(random.sample(range(size), 2))
-    c1[s:e + 1] = p1[s:e + 1]
-    c2[s:e + 1] = p2[s:e + 1]
-    m1 = {p1[i]: p2[i] for i in range(s, e + 1)}
-    m2 = {p2[i]: p1[i] for i in range(s, e + 1)}
-    for i in range(size):
-        if c1[i] == -1:
-            g = p2[i]
-            while g in c1:
-                g = m1.get(g, g)
-            c1[i] = g
-        if c2[i] == -1:
-            g = p1[i]
-            while g in c2:
-                g = m2.get(g, g)
-            c2[i] = g
-    return c1, c2
+    start, end = sorted(random.sample(range(len(p1)), 2))
+    end += 1
+    segment = p1[start:end]
+    mapping = dict(zip(segment, p2[start:end]))
+    outside = []
+    for city in p2[:start] + p2[end:]:
+        while city in mapping:
+            city = mapping[city]
+        outside.append(city)
+    return outside[:start] + segment + outside[start:]
 
 
 def _mscga_cycle_crossover(p1, p2):
-    size = len(p1)
-    c1, c2 = [-1] * size, [-1] * size
-    visited = [False] * size
-    cycles = []
-    for i in range(size):
-        if not visited[i]:
-            cycle = []
-            cur = i
-            while not visited[cur]:
-                visited[cur] = True
-                cycle.append(cur)
-                cur = p2.index(p1[cur])
-            cycles.append(cycle)
-    for idx, cycle in enumerate(cycles):
-        if idx % 2 == 0:
-            for j in cycle:
-                c1[j] = p1[j]
-                c2[j] = p2[j]
-        else:
-            for j in cycle:
-                c1[j] = p2[j]
-                c2[j] = p1[j]
-    return c1, c2
+    child = p1[:]
+    positions = {city: index for index, city in enumerate(p2)}
+    visited = [False] * len(p1)
+    use_second_parent = False
+    for start in range(len(p1)):
+        if visited[start]:
+            continue
+        index = start
+        while not visited[index]:
+            visited[index] = True
+            if use_second_parent:
+                child[index] = p2[index]
+            index = positions[p1[index]]
+        use_second_parent = not use_second_parent
+    return child
 
 
 # -- Mutation operators -----------------------------------------------------
@@ -231,24 +207,27 @@ def _mscga_adaptive_mutation(ind, rate, gen, max_gen):
 # -- 2-opt local search ----------------------------------------------------
 
 def _mscga_two_opt(path, dist_matrix, cancel_event=None):
-    n = len(path)
-    best = path[:]
-    improved = True
-    while improved:
-        improved = False
-        for i in range(1, n - 2):
+    best = np.array(path, dtype=np.intp)
+    edge_count = len(best) - 1
+    while True:
+        starts, ends = best[:-1], best[1:]
+        costs = dist_matrix[starts, ends]
+        for first in range(0, edge_count - 2, 16):
             if cancel_event is not None and cancel_event.is_set():
-                return best
-            for j in range(i + 2, n):
-                old_d = dist_matrix[best[i - 1], best[i]] + dist_matrix[best[j - 1], best[j]]
-                new_d = dist_matrix[best[i - 1], best[j - 1]] + dist_matrix[best[i], best[j]]
-                if new_d < old_d:
-                    best[i:j] = best[i:j][::-1]
-                    improved = True
-                    break
-            if improved:
+                return best.tolist()
+            left = np.arange(first, min(first + 16, edge_count - 2))[:, None]
+            right = np.arange(first + 2, edge_count)
+            new_cost = (dist_matrix[starts[left], starts[right]] +
+                        dist_matrix[ends[left], ends[right]])
+            improvements = (right >= left + 2) & (new_cost < costs[left] + costs[right])
+            if improvements.any():
+                # Preserve the original row-major first-improving move.
+                row, col = divmod(int(improvements.argmax()), len(right))
+                i, j = first + row + 1, int(right[col]) + 1
+                best[i:j] = best[i:j][::-1]
                 break
-    return best
+        else:
+            return best.tolist()
 
 
 # -- Main entry point -------------------------------------------------------
@@ -268,14 +247,22 @@ def run_mscga_solver(points, config=None, closed_tour=False, cancel_event=None):
     dict with keys ``best_tour`` (list of int), ``best_length`` (float),
     and ``history`` (dict of per-generation stats).
     """
+    if cancel_event is not None and cancel_event.is_set():
+        return None
     cfg = config or DEFAULT_MSCGA_CONFIG
-
-    coords = points if isinstance(points, np.ndarray) else np.array([[p.X(), p.Y(), p.Z()] for p in points])
-    dist_matrix = _mscga_create_distance_matrix(coords)
+    coords = _coordinates(points)
     n = len(coords)
+    if n == 0:
+        raise ValueError("MSCGA needs at least one path point")
+    pop_size, generations = cfg.pop_size, cfg.generations
+    if any(isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1
+           for value in (pop_size, generations)):
+        raise ValueError("MSCGA population and generation counts must be positive integers")
+    if n == 1:
+        return {"best_tour": np.array([0]), "best_length": 0.0,
+                "history": {"generations": [], "current_distance": [], "best_distance": []}}
 
-    pop_size = cfg.pop_size
-    generations = cfg.generations
+    dist_matrix = _euclidean_distance_matrix(coords)
     crossover_rate = cfg.crossover_rate
     mutation_rate = cfg.mutation_rate
 
@@ -295,8 +282,8 @@ def run_mscga_solver(points, config=None, closed_tour=False, cancel_event=None):
     for gen in range(generations):
         if cancel_event is not None and cancel_event.is_set():
             return None
-        fitness_list = [_mscga_fitness(p, dist_matrix, closed_tour) for p in population]
         distances = [_mscga_path_total(p, dist_matrix, closed_tour) for p in population]
+        fitness_list = [1.0 / d if d > 0 else 0.0 for d in distances]
 
         cur_best_idx = distances.index(min(distances))
         cur_distance = distances[cur_best_idx]
@@ -312,8 +299,10 @@ def run_mscga_solver(points, config=None, closed_tour=False, cancel_event=None):
         new_pop = [best_path[:]]
 
         for _ in range(pop_size - 1):
+            if cancel_event is not None and cancel_event.is_set():
+                return None
             # Tournament selection
-            t_idx = random.sample(range(len(population)), 3)
+            t_idx = random.sample(range(pop_size), min(3, pop_size))
             t_fit = [fitness_list[i] for i in t_idx]
             parent = population[t_idx[t_fit.index(max(t_fit))]]
 
@@ -321,11 +310,11 @@ def run_mscga_solver(points, config=None, closed_tour=False, cancel_event=None):
                 other = population[random.randint(0, pop_size - 1)]
                 phase = gen / generations
                 if phase < 1.0 / 3:
-                    child, _ = _mscga_pmx_crossover(parent, other)
+                    child = _mscga_pmx_crossover(parent, other)
                 elif phase < 2.0 / 3:
-                    child, _ = _mscga_ordered_crossover(parent, other)
+                    child = _mscga_ordered_crossover(parent, other)
                 else:
-                    child, _ = _mscga_cycle_crossover(parent, other)
+                    child = _mscga_cycle_crossover(parent, other)
             else:
                 child = parent[:]
 
@@ -335,18 +324,18 @@ def run_mscga_solver(points, config=None, closed_tour=False, cancel_event=None):
                 child = _mscga_scmutation(child, mutation_rate * 2.0)
                 child = _mscga_inversion_mutation(child, mutation_rate * 1.8)
                 if random.random() < cfg.two_opt_early:
-                    child = _mscga_two_opt(child, dist_matrix)
+                    child = _mscga_two_opt(child, dist_matrix, cancel_event)
             elif phase < 2.0 / 3:
                 child = _mscga_inversion_mutation(child, mutation_rate)
                 child = _mscga_swap_mutation(child, mutation_rate)
                 child = _mscga_insertion_mutation(child, mutation_rate * 0.8)
                 if random.random() < cfg.two_opt_mid:
-                    child = _mscga_two_opt(child, dist_matrix)
+                    child = _mscga_two_opt(child, dist_matrix, cancel_event)
             else:
                 child = _mscga_adaptive_mutation(child, mutation_rate * 0.5, gen, generations)
                 child = _mscga_insertion_mutation(child, mutation_rate * 0.3)
                 if random.random() < cfg.two_opt_late:
-                    child = _mscga_two_opt(child, dist_matrix)
+                    child = _mscga_two_opt(child, dist_matrix, cancel_event)
 
             new_pop.append(child)
 
@@ -355,7 +344,7 @@ def run_mscga_solver(points, config=None, closed_tour=False, cancel_event=None):
         # Population restart when stuck
         if no_improve > max_no_improve and restart_count < max_restarts:
             restart_count += 1
-            elite_size = max(pop_size // 2, 10)
+            elite_size = min(pop_size, max(pop_size // 2, 10))
             elite = sorted(population, key=lambda x: _mscga_path_total(x, dist_matrix, closed_tour))[:elite_size]
             population = elite + _mscga_generate_population(pop_size - elite_size, n)
             no_improve = 0
@@ -374,6 +363,8 @@ def run_mscga_solver(points, config=None, closed_tour=False, cancel_event=None):
 
     # Final 2-opt polish
     best_path = _mscga_two_opt(best_path, dist_matrix, cancel_event=cancel_event)
+    if cancel_event is not None and cancel_event.is_set():
+        return None
     best_distance = _mscga_path_total(best_path, dist_matrix, closed_tour)
 
     return {

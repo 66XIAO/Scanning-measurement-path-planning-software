@@ -1,13 +1,17 @@
 import math
 import unittest
 
+from OCC.Core.AIS import AIS_Shape
+from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
 from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox
+from OCC.Core.gp import gp_Pnt, gp_Vec
 
+from curvature_segmentation import AdaptivePatch
 from geometry import (
     calculate_workpiece_coordinate_size,
     display_workpiece_coordinate_system,
 )
-from renderer import LayerVisibility, erase_all_safely, render_scene
+from renderer import LayerVisibility, clear_scene_safely, render_scene
 from state import AppState
 
 
@@ -28,14 +32,14 @@ class _FakeContext:
     def SetAutoActivateSelection(self, enabled):
         raise AssertionError("The workpiece frame must not change global selection")
 
+    def RemoveAll(self, update):
+        self.events.append("remove_all")
+
 
 class _FakeDisplay:
     def __init__(self):
         self.events = []
         self.Context = _FakeContext(self.events)
-
-    def EraseAll(self):
-        self.events.append("erase_all")
 
     def FitAll(self):
         self.events.append("fit_all")
@@ -60,6 +64,9 @@ class _SelectionContext:
     def ClearDetected(self, update):
         self.events.append(("clear_detected", update))
 
+    def RemoveAll(self, update):
+        self.events.append("remove_all")
+
 
 class _SelectionDisplay:
     def __init__(self):
@@ -67,15 +74,57 @@ class _SelectionDisplay:
         self.selected_shapes = [object()]
         self.Context = _SelectionContext(self.events)
 
-    def EraseAll(self):
-        self.events.append("erase_all")
+class _SceneContext(_FakeContext):
+    """Track the visible and retained objects separately, as OCCT does."""
 
+    def __init__(self, events):
+        super().__init__(events)
+        self.registered = []
+        self.visible = []
+
+    def Display(self, obj, update):
+        if obj not in self.registered:
+            self.registered.append(obj)
+        if obj not in self.visible:
+            self.visible.append(obj)
+
+    def Deactivate(self, obj=None):
+        pass
+
+    def Remove(self, obj, update):
+        self.Erase(obj, update)
+        self.registered.remove(obj)
+
+    def RemoveAll(self, update):
+        self.visible.clear()
+        self.registered.clear()
+
+    def Erase(self, obj, update):
+        if obj in self.visible:
+            self.visible.remove(obj)
+
+    def ObjectsInside(self, objects):
+        for item in self.registered:
+            objects.Append(item)
+
+
+class _SceneDisplay(_FakeDisplay):
+    def __init__(self):
+        super().__init__()
+        self.Context = _SceneContext(self.events)
+
+    def DisplayShape(self, shape, **kwargs):
+        if isinstance(shape, gp_Pnt):
+            shape = BRepBuilderAPI_MakeVertex(shape).Shape()
+        handle = AIS_Shape(shape)
+        self.Context.Display(handle, False)
+        return [handle]
 
 class WorkpieceCoordinateSystemTests(unittest.TestCase):
-    def test_scene_erase_releases_selection_owners_first(self):
+    def test_scene_clear_releases_selection_owners_first(self):
         display = _SelectionDisplay()
 
-        erase_all_safely(display)
+        clear_scene_safely(display)
 
         self.assertEqual(display.selected_shapes, [])
         self.assertEqual(display.events, [
@@ -83,7 +132,7 @@ class WorkpieceCoordinateSystemTests(unittest.TestCase):
             ("unhilight_selected", False),
             ("clear_selected", False),
             ("clear_detected", False),
-            "erase_all",
+            "remove_all",
         ])
 
     def test_axis_size_tracks_model_bounding_box(self):
@@ -154,6 +203,44 @@ class WorkpieceCoordinateSystemTests(unittest.TestCase):
             display.events.index("fit_all"),
             display.events.index("display_workpiece_frame"))
         self.assertEqual(display.events[-1], "repaint")
+
+    def redraw(self, display, shape, patches, show_model=True):
+        render_scene(
+            display, LayerVisibility(model=show_model), shape, patches,
+            [], [], [], [], [], [], [], [], 12.0, [], [], [], [], [],
+            fit_all=False)
+
+    def test_repeated_redraws_release_old_model_and_frame(self):
+        display = _SceneDisplay()
+        shape = BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape()
+        for _ in range(3):
+            self.redraw(display, shape, [])
+        self.assertEqual(len(display.Context.registered), 2)
+        self.assertEqual(len(display.Context.visible), 2)
+
+    def test_redraw_preserves_only_current_adaptive_boundary(self):
+        display = _SceneDisplay()
+        shape = BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape()
+        patch = AdaptivePatch(
+            None, 1, 1, gp_Pnt(1, 1, 0), gp_Vec(0, 0, 1), 2.0, 1,
+            (0, 0, 2, 2), (1, 1), [((0, 0, 0), (2, 0, 0))],
+            0.0, 0.0, 0.0, 2.0, 0)
+        patches = [patch]
+        self.redraw(display, shape, patches)
+        boundary = display._adaptive_boundary_cache[2][0]
+
+        self.redraw(display, shape, patches, show_model=False)
+        self.assertIn(boundary, display.Context.registered)
+        self.assertNotIn(boundary, display.Context.visible)
+        self.assertEqual(len(display.Context.registered), 2)
+
+        self.redraw(display, shape, patches)
+        self.assertIn(boundary, display.Context.visible)
+        self.assertEqual(len(display.Context.registered), 4)
+
+        self.redraw(display, shape, list(patches))
+        self.assertNotIn(boundary, display.Context.registered)
+        self.assertEqual(len(display.Context.registered), 4)
 
 
 if __name__ == "__main__":

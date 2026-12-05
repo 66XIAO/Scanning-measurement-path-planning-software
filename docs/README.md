@@ -13,6 +13,7 @@
 
 - [Integrated software architecture](architecture/INTEGRATED_SOFTWARE_PLAN.md)
 - [Optimization, large-model performance, and center-review design notes](architecture/OPTIMIZATION_NOTES.md)
+- [Engineering review, measured hotspots, and redesign priorities](architecture/ENGINEERING_REVIEW_20261204.md)
 - [Car-door trimmed-surface segmentation](architecture/CAR_DOOR_SEGMENTATION.md)
 
 ## Plans

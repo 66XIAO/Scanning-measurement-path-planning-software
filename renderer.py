@@ -6,7 +6,7 @@ through one code-path instead of duplicating the display calls.
 
 from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
 from OCC.Core.BRep import BRep_Builder
-from OCC.Core.AIS import AIS_Point, AIS_Shape, AIS_Trihedron
+from OCC.Core.AIS import AIS_ListOfInteractive, AIS_Point, AIS_Shape, AIS_Trihedron
 from OCC.Core.Aspect import Aspect_TOM_O_PLUS
 from OCC.Core.Geom import Geom_Axis2Placement, Geom_CartesianPoint
 from OCC.Core.Prs3d import Prs3d_PointAspect
@@ -54,12 +54,6 @@ class LayerVisibility:
     hidden_path_points: frozenset = frozenset()
 
 
-class RenderRequest:
-    def __init__(self, visibility=None, fit_all=True):
-        self.visibility = visibility or LayerVisibility()
-        self.fit_all = fit_all
-
-
 def clear_interactive_selection(display):
     """Release AIS selection owners before changing the displayed scene.
 
@@ -89,12 +83,28 @@ def clear_interactive_selection(display):
         display.selected_shapes = []
 
 
-def erase_all_safely(display, release_adaptive=False):
-    """Clear selection ownership before delegating to OCCViewer.EraseAll."""
+def clear_scene_safely(display, preserve_boundaries_for=None):
+    """Release old AIS objects, keeping only the current adaptive boundaries."""
     clear_interactive_selection(display)
-    display.EraseAll()
-    if release_adaptive:
-        _clear_adaptive_boundary_cache(display)
+    context = display.Context
+    cached = getattr(display, "_adaptive_boundary_cache", None)
+    if cached is None or cached[0] is not preserve_boundaries_for:
+        context.RemoveAll(False)
+        display._adaptive_boundary_cache = None
+        return
+
+    # Erasing an AIS object hides its presentation without releasing it.
+    # Only the adaptive boundary presentation will be reused after redraw.
+    boundaries = cached[2]
+    objects = AIS_ListOfInteractive()
+    context.ObjectsInside(objects)
+    while objects.Size():
+        handle = objects.First()
+        if handle in boundaries:
+            context.Erase(handle, False)
+        else:
+            context.Remove(handle, False)
+        objects.RemoveFirst()
 
 
 def _build_patch_edge_compound(patches):
@@ -139,9 +149,7 @@ def _clear_adaptive_boundary_cache(display):
 
 
 def _display_adaptive_boundaries(display, patches):
-    # EraseAll only hides AIS objects; recreating a large boundary compound on
-    # every redraw retains thousands of hidden edges in the native context.
-    # Keep geometry and AIS handles alive and redisplay the same object instead.
+    # Reuse the boundary presentation and its geometry for the same patch batch.
     cached = getattr(display, "_adaptive_boundary_cache", None)
     if cached is not None and cached[0] is patches:
         for handle in cached[2]:
@@ -166,7 +174,7 @@ def render_scene(display, vis, current_shape, current_faces,
                  optimal_path_objects,
                  sensor_volume_objects, obb_visualizations,
                  fit_all=True, selected_face=None, local_frame_style=None,
-                 viewpoint_records=()):
+                 viewpoint_records=(), *, raise_on_error=False):
     """Redraw the entire scene from current state and visibility flags.
 
     All mutable collection handles are cleared and re-populated in-place so
@@ -177,10 +185,7 @@ def render_scene(display, vis, current_shape, current_faces,
     Display-handle collections are updated in place.
     """
     try:
-        erase_all_safely(display)
-        cached = getattr(display, "_adaptive_boundary_cache", None)
-        if cached is not None and cached[0] is not current_faces:
-            _clear_adaptive_boundary_cache(display)
+        clear_scene_safely(display, preserve_boundaries_for=current_faces)
         workpiece_coordinate_system_objects.clear()
         coordinate_systems.clear()
         optimal_path_objects.clear()
@@ -312,6 +317,8 @@ def render_scene(display, vis, current_shape, current_faces,
         display.Repaint()
 
     except Exception as e:
+        if raise_on_error:
+            raise
         print("Error rendering scene: {}".format(str(e)))
         import traceback
         traceback.print_exc()

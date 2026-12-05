@@ -51,6 +51,36 @@ class SpeedPlanningTests(unittest.TestCase):
         self.assertEqual([p.linear_speed for p in first.points],
                          [p.linear_speed for p in second.points])
 
+    def test_rotation_reversal_respects_angular_acceleration(self):
+        records = sample_records(3)
+        for i, angle_deg in enumerate((0, 30, 0)):
+            half_angle = math.radians(angle_deg / 2)
+            records[i].update(x=i * 5.0, y=0.0, z=0.0,
+                              qw=math.cos(half_angle), qz=math.sin(half_angle))
+        profile = ConstraintProfile(min_linear_speed=0.5, start_speed=90, end_speed=90,
+                                    max_angular_speed=800, max_angular_accel=180)
+        for algorithm in ("deterministic", "double_q"):
+            with self.subTest(algorithm=algorithm):
+                result = plan_speed_profile(records, profile, algorithm)
+                outgoing, incoming = (point.dt_to_next for point in result.points[:2])
+                expected = (30 / outgoing + 30 / incoming) / ((outgoing + incoming) / 2)
+                self.assertAlmostEqual(result.diagnostics["max_angular_accel"], expected)
+                self.assertLessEqual(expected, profile.max_angular_accel)
+                self.assertTrue(result.feasible)
+
+    def test_half_turn_is_independent_of_quaternion_sign(self):
+        profile = ConstraintProfile(min_linear_speed=20, max_linear_speed=20,
+                                    max_angular_speed=300, max_angular_accel=20,
+                                    safety_factor=1)
+        results = []
+        for sign in (1, -1):
+            records = sample_records(3)
+            for index, (w, z) in enumerate(((1, 0), (0, sign), (math.sqrt(0.5), math.sqrt(0.5)))):
+                records[index].update(x=index * 60.0, y=0, z=0, qw=w, qz=z)
+            results.append(plan_speed_profile(records, profile))
+        self.assertEqual(results[0].feasible, results[1].feasible)
+        self.assertEqual(results[0].total_time, results[1].total_time)
+
     def test_minimum_speed_conflict_is_reported(self):
         records = sample_records(3)
         records[0].update({"x": 0.0, "y": 0.0, "z": 0.0})

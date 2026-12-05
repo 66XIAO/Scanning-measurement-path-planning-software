@@ -173,7 +173,7 @@ class AppState:
         self.viewpoint_parameters = ViewpointParameters()
 
     def reset_all(self):
-        self.begin_optimal_viewpoint_set()
+        self.invalidate_after_segmentation()
         self.model_source_path = ""
         self.model_source_name = ""
         self.model_source_format = ""
@@ -188,30 +188,6 @@ class AppState:
         self.selected_face_highlight = None
         self.selected_face_source_index = -1
         self.original_face_normal = None
-        self.face_centers.clear()
-        self.face_normals.clear()
-        self.face_viewpoint_samples.clear()
-        self.viewpoint_batch_parameters = None
-        self.center_view_points.clear()
-        self.view_points.clear()
-        self.center_view_points_with_pose.clear()
-        self.view_points_with_pose.clear()
-        self.viewpoint_records.clear()
-        self.center_viewpoint_records.clear()
-        self.optimal_viewpoints.clear()
-        self.optimal_viewpoints_with_pose.clear()
-        self.optimal_viewpoint_records.clear()
-        self.optimal_path.clear()
-        self.last_path_length = 0.0
-        self.last_path_algorithm = ""
-        self.path_algorithm_diagnostics.clear()
-        self.speed_plan_result = None
-        self.last_speed_csv_path = ""
-        self.last_robodk_import.clear()
-        self.last_reachability_report.clear()
-        self.sensor_volumes_list.clear()
-        self.face_obbs.clear()
-        self.collision_results.clear()
         self.workpiece_coordinate_system_size = 0.0
         self.workpiece_coordinate_system_objects.clear()
         self.coordinate_systems.clear()
@@ -219,47 +195,13 @@ class AppState:
         self.optimal_path_objects.clear()
         self.sensor_volume_objects.clear()
         self.obb_visualizations.clear()
-        self.reference_normal = None
-        self.collision_process_started = False
-        self.collision_process_finished = False
-        self.collision_process_cancelled = False
-        self.collision_detection_executed = False
-        self.sensor_volumes_created = False
-        self.obb_boxes_generated = False
 
     def invalidate_after_segmentation(self):
-        self.begin_optimal_viewpoint_set()
-        self.collision_results.clear()
         self.face_centers.clear()
         self.face_normals.clear()
         self.face_viewpoint_samples.clear()
-        self.viewpoint_batch_parameters = None
-        self.center_view_points.clear()
-        self.view_points.clear()
-        self.center_view_points_with_pose.clear()
-        self.view_points_with_pose.clear()
-        self.viewpoint_records.clear()
-        self.center_viewpoint_records.clear()
-        self.optimal_viewpoints.clear()
-        self.optimal_viewpoints_with_pose.clear()
-        self.optimal_viewpoint_records.clear()
-        self.sensor_volumes_list.clear()
-        self.face_obbs.clear()
-        self.optimal_path.clear()
-        self.last_path_length = 0.0
-        self.last_path_algorithm = ""
-        self.path_algorithm_diagnostics.clear()
-        self.speed_plan_result = None
-        self.last_speed_csv_path = ""
-        self.last_robodk_import.clear()
-        self.last_reachability_report.clear()
         self.reference_normal = None
-        self.collision_process_started = False
-        self.collision_process_finished = False
-        self.collision_process_cancelled = False
-        self.collision_detection_executed = False
-        self.sensor_volumes_created = False
-        self.obb_boxes_generated = False
+        self.invalidate_after_centers()
 
     def invalidate_after_centers(self):
         """Invalidate viewpoint and later results after center recalculation."""
@@ -274,24 +216,12 @@ class AppState:
 
     def invalidate_after_viewpoints(self):
         """Invalidate selections, collision/path and speed derived from viewpoints."""
-        self.begin_optimal_viewpoint_set()
         self.optimal_viewpoints.clear()
         self.optimal_viewpoints_with_pose.clear()
         self.optimal_viewpoint_records.clear()
-        self.optimal_path.clear()
-        self.last_path_length = 0.0
-        self.last_path_algorithm = ""
-        self.path_algorithm_diagnostics.clear()
-        self.speed_plan_result = None
-        self.last_speed_csv_path = ""
-        self.last_robodk_import.clear()
-        self.last_reachability_report.clear()
-        self.sensor_volumes_list.clear()
         self.face_obbs.clear()
-        self.collision_results.clear()
-        self.collision_detection_executed = False
-        self.sensor_volumes_created = False
         self.obb_boxes_generated = False
+        self.invalidate_after_optimal_viewpoints()
 
     def invalidate_after_optimal_viewpoints(self):
         """Invalidate ordered-path and sensor results after optimal selection."""
@@ -300,14 +230,7 @@ class AppState:
         self.last_path_length = 0.0
         self.last_path_algorithm = ""
         self.path_algorithm_diagnostics.clear()
-        self.speed_plan_result = None
-        self.last_speed_csv_path = ""
-        self.last_robodk_import.clear()
-        self.last_reachability_report.clear()
-        self.sensor_volumes_list.clear()
-        self.collision_results.clear()
-        self.collision_detection_executed = False
-        self.sensor_volumes_created = False
+        self.invalidate_after_path_edit()
 
     def begin_optimal_viewpoint_set(self):
         self.viewpoint_generation += 1

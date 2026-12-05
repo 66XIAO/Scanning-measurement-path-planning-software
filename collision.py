@@ -5,6 +5,10 @@ results without touching any global state or the OCC viewer.
 """
 
 from dataclasses import dataclass
+from math import isfinite
+
+import numpy as np
+
 from OCC.Core.gp import gp_Pnt, gp_Vec, gp_Dir, gp_Ax2
 from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox
 from OCC.Core.Bnd import Bnd_OBB
@@ -114,18 +118,32 @@ def create_sensor_volume(viewpoint, orientation, size_config):
 # OBB-vs-vertices collision check
 # ---------------------------------------------------------------------------
 
+def _sensor_obb(vertices):
+    box = Bnd_OBB()
+    for vertex in vertices or ():
+        if not all(map(isfinite, (vertex.X(), vertex.Y(), vertex.Z()))):
+            raise ValueError("Sensor volume contains a non-finite vertex")
+        box.Add(vertex)
+    if box.IsVoid():
+        raise ValueError("Sensor volume contains no vertices")
+    return box
+
+
+def _world_bounds(box):
+    center = box.Center()
+    origin = np.array((center.X(), center.Y(), center.Z()))
+    axes = (box.XDirection(), box.YDirection(), box.ZDirection())
+    directions = np.array([(axis.X(), axis.Y(), axis.Z()) for axis in axes])
+    half_sizes = (box.XHSize(), box.YHSize(), box.ZHSize())
+    extent = np.abs(directions).T @ half_sizes
+    # Allow for roundoff when transforming the box corners to world coordinates.
+    extent += 8 * np.finfo(float).eps * (np.abs(origin) + extent)
+    return origin - extent, origin + extent
+
+
 def check_collision_obb_vertices(face_obb, sensor_vertices):
     """Return True if *face_obb* intersects the OBB built from *sensor_vertices*."""
-    try:
-        sensor_obb = Bnd_OBB()
-        for v in sensor_vertices:
-            sensor_obb.Add(v)
-        return not face_obb.IsOut(sensor_obb)
-    except Exception as e:
-        print("Collision detection error: {}".format(str(e)))
-        import traceback
-        traceback.print_exc()
-        return False
+    return not face_obb.IsOut(_sensor_obb(sensor_vertices))
 
 
 def check_collision_sweep(obb_list, sensor_volumes):
@@ -140,14 +158,27 @@ def check_collision_sweep(obb_list, sensor_volumes):
     -------
     list of bool — True means collision detected
     """
+    faces = tuple(obb_list)
+    if not faces:
+        return [False for _ in sensor_volumes]
+    bounds = None
     results = []
-    for box, vertices, _ in sensor_volumes:
-        hit = False
-        for obb in obb_list:
-            if check_collision_obb_vertices(obb, vertices):
-                hit = True
-                break
-        results.append(hit)
+    for _, vertices, _ in sensor_volumes:
+        sensor = _sensor_obb(vertices)
+        # Dense scenes often hit an early face. Small batches need no filtering.
+        candidates = faces[:16]
+        if any(not face.IsOut(sensor) for face in candidates):
+            results.append(True)
+            continue
+        if len(faces) <= len(candidates):
+            results.append(False)
+            continue
+        if bounds is None:
+            bounds = np.array([_world_bounds(face) for face in faces[len(candidates):]])
+        low, high = _world_bounds(sensor)
+        overlaps = (bounds[:, 0] <= high) & (bounds[:, 1] >= low)
+        nearby = np.flatnonzero(overlaps.all(axis=1))
+        results.append(any(not faces[index + len(candidates)].IsOut(sensor) for index in nearby))
     return results
 
 

@@ -78,6 +78,7 @@ class TaskRunner:
                 self.active_workers.remove(worker)
             if progress in self.active_progress_dialogs:
                 self.active_progress_dialogs.remove(progress)
+            progress.deleteLater()
             worker.deleteLater()
 
         def success(result):

@@ -190,20 +190,29 @@ def _path_geometry(samples: Sequence[PoseSample]):
         raise ValueError("Adjacent duplicate path points at segments {}".format(bad))
     path_s = np.concatenate(([0.0], np.cumsum(ds)))
 
-    turn_angle = np.zeros(len(samples), dtype=float)
     curvature = np.zeros(len(samples), dtype=float)
     for i in range(1, len(samples) - 1):
         u = delta[i - 1] / ds[i - 1]
         v = delta[i] / ds[i]
         angle = math.acos(float(np.clip(np.dot(u, v), -1.0, 1.0)))
-        turn_angle[i] = angle
         curvature[i] = angle / max(0.5 * (ds[i - 1] + ds[i]), EPS)
 
-    orientation_delta = np.zeros(len(samples), dtype=float)
-    for i in range(len(samples) - 1):
-        dot = abs(float(np.dot(quats[i], quats[i + 1])))
-        orientation_delta[i] = 2.0 * math.acos(float(np.clip(dot, -1.0, 1.0)))
-    return xyz, quats, ds, path_s, curvature, orientation_delta
+    # q_next * conjugate(q_current) gives rotation about axes in the common frame.
+    # Adjacent quaternions already take the shortest arc in prepare_pose_samples.
+    previous, following = quats[:-1], quats[1:]
+    u, v = previous[:, 1:], following[:, 1:]
+    imaginary = previous[:, :1] * v - following[:, :1] * u + np.cross(u, v)
+    sine = np.linalg.norm(imaginary, axis=1)
+    cosine = np.maximum(0, np.einsum("ij,ij->i", previous, following))
+    # At a half-turn both directions are equally short. Fix the axis sign so
+    # equivalent input quaternions select the same arc.
+    half_turn = cosine <= 4 * np.finfo(float).eps
+    vectors = imaginary[half_turn]
+    dominant = np.argmax(np.abs(vectors), axis=1)
+    imaginary[half_turn] *= np.where(vectors[np.arange(len(vectors)), dominant] < 0, -1, 1)[:, None]
+    angles = 2 * np.arctan2(sine, cosine)
+    scale = np.divide(angles, sine, out=np.full_like(angles, 2), where=sine > 0)
+    return ds, path_s, curvature, angles, imaginary * scale[:, None]
 
 
 def _speed_caps(ds, curvature, orientation_delta, profile):
@@ -213,7 +222,7 @@ def _speed_caps(ds, curvature, orientation_delta, profile):
         if kappa > EPS:
             caps[i] = min(caps[i], math.sqrt(profile.max_lateral_accel / kappa))
     omega_limit = math.radians(profile.max_angular_speed) * profile.safety_factor
-    for i, theta in enumerate(orientation_delta[:-1]):
+    for i, theta in enumerate(orientation_delta):
         if theta > EPS:
             segment_cap = omega_limit * ds[i] / theta
             caps[i] = min(caps[i], segment_cap)
@@ -238,29 +247,31 @@ def _forward_backward(caps, ds, profile):
     return np.maximum(speeds, EPS)
 
 
-def _segment_dynamics(speeds, ds, orientation_delta):
+def _segment_dynamics(speeds, ds, rotation_vectors):
     dt = 2.0 * ds / np.maximum(speeds[:-1] + speeds[1:], EPS)
     linear_accel = np.abs(speeds[1:] ** 2 - speeds[:-1] ** 2) / (2.0 * ds)
-    omega = orientation_delta[:-1] / np.maximum(dt, EPS)
-    angular_accel = np.zeros_like(omega)
+    omega = rotation_vectors / np.maximum(dt[:, None], EPS)
+    angular_speed = np.linalg.norm(omega, axis=1)
+    angular_accel = np.zeros_like(angular_speed)
     if len(omega) > 1:
         avg_dt = 0.5 * (dt[:-1] + dt[1:])
-        angular_accel[1:] = np.abs(np.diff(omega)) / np.maximum(avg_dt, EPS)
-    return dt, linear_accel, omega, angular_accel
+        angular_accel[1:] = np.linalg.norm(np.diff(omega, axis=0), axis=1) / np.maximum(avg_dt, EPS)
+    return dt, linear_accel, angular_speed, angular_accel
 
 
-def _enforce_angular_acceleration(speeds, caps, ds, orientation_delta, profile):
+def _enforce_angular_acceleration(speeds, caps, ds, rotation_vectors, profile):
     speeds = np.array(speeds, dtype=float)
     limit = math.radians(profile.max_angular_accel) * profile.safety_factor
     for _ in range(12):
-        _dt, _acc, _omega, alpha = _segment_dynamics(speeds, ds, orientation_delta)
+        _dt, _acc, _omega, alpha = _segment_dynamics(speeds, ds, rotation_vectors)
         violating = np.where(alpha > limit + 1e-8)[0]
         if not len(violating):
             break
         for seg in violating:
             ratio = math.sqrt(max(limit, EPS) / max(alpha[seg], EPS))
-            for point_index in (seg, seg + 1):
-                caps[point_index] = max(EPS, min(caps[point_index], speeds[point_index] * ratio))
+            # The angular acceleration compares two segments spanning three poses.
+            affected = slice(seg - 1, seg + 2)
+            caps[affected] = np.maximum(EPS, np.minimum(caps[affected], speeds[affected] * ratio))
         speeds = _forward_backward(caps, ds, profile)
     return speeds
 
@@ -335,11 +346,11 @@ def _double_q_speeds(caps, ds, profile):
 
 
 def _build_result(algorithm, samples, ds, path_s, curvature, orientation_delta,
-                  caps, speeds, profile, diagnostics=None):
+                  rotation_vectors, caps, speeds, profile, diagnostics=None):
     if not (np.all(np.isfinite(caps)) and np.all(np.isfinite(speeds))):
         raise ValueError("Speed planner produced non-finite values")
     dt, linear_accel_seg, omega_seg, angular_accel_seg = _segment_dynamics(
-        speeds, ds, orientation_delta)
+        speeds, ds, rotation_vectors)
     n = len(samples)
     linear_accel = np.zeros(n)
     angular_speed = np.zeros(n)
@@ -378,7 +389,7 @@ def _build_result(algorithm, samples, ds, path_s, curvature, orientation_delta,
             path_s=float(path_s[i]),
             segment_length=float(ds[i]) if i < n - 1 else 0.0,
             curvature=float(curvature[i]),
-            orientation_delta_deg=float(math.degrees(orientation_delta[i])),
+            orientation_delta_deg=math.degrees(orientation_delta[i]) if i < n - 1 else 0.0,
             linear_speed=float(speeds[i]),
             linear_accel=float(linear_accel[i]),
             angular_speed=float(angular_speed[i]),
@@ -414,7 +425,7 @@ def plan_speed_profile(records: Iterable[object], profile: Optional[ConstraintPr
     profile = profile or ConstraintProfile()
     profile.validate()
     samples = prepare_pose_samples(records)
-    _xyz, _quats, ds, path_s, curvature, orientation_delta = _path_geometry(samples)
+    ds, path_s, curvature, orientation_delta, rotation_vectors = _path_geometry(samples)
     caps = _speed_caps(ds, curvature, orientation_delta, profile)
     diagnostics = {}
     if algorithm == "deterministic":
@@ -423,9 +434,9 @@ def plan_speed_profile(records: Iterable[object], profile: Optional[ConstraintPr
         speeds, diagnostics = _double_q_speeds(caps.copy(), ds, profile)
     else:
         raise ValueError("Unknown speed planning algorithm: {}".format(algorithm))
-    speeds = _enforce_angular_acceleration(speeds, caps, ds, orientation_delta, profile)
+    speeds = _enforce_angular_acceleration(speeds, caps, ds, rotation_vectors, profile)
     return _build_result(algorithm, samples, ds, path_s, curvature, orientation_delta,
-                         caps, speeds, profile, diagnostics)
+                         rotation_vectors, caps, speeds, profile, diagnostics)
 
 
 def result_rows(result: SpeedPlanResult) -> List[Dict[str, object]]:

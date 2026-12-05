@@ -14,6 +14,7 @@ import time
 
 from OCC.Core.BRep import BRep_Tool
 from OCC.Core.BRepBndLib import brepbndlib
+from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_Copy
 import OCC.Core.BRepCheck as BRepCheckModule
 from OCC.Core.BRepCheck import BRepCheck_Analyzer
 from OCC.Core.BRepGProp import brepgprop
@@ -121,9 +122,8 @@ def segment_shape_mesh_grid(shape, u=8, v=6, linear_deflection=None,
                             angular_deflection=0.5, area_tolerance=0.02):
     """Partition a trimmed CAD shape by connected mesh regions in XOY.
 
-    Each source triangle is assigned exactly once using its XOY centroid.  A
-    connected-component pass prevents material on opposite sides of a hole
-    from becoming one patch merely because it occupies the same grid cell.
+    Triangles crossing grid boundaries are clipped. Separate connected
+    portions of the same original face within a cell become separate patches.
     """
     if u < 1 or v < 1:
         raise ValueError("Grid counts must be positive")
@@ -131,26 +131,29 @@ def segment_shape_mesh_grid(shape, u=8, v=6, linear_deflection=None,
     if topology["face_count"] == 0:
         raise ValueError("Shape contains no faces")
 
-    bounds = _shape_bounds(shape)
+    # The viewer can retain its own triangulation when segmentation runs in a
+    # worker. Use a separate analysis mesh and map results to the source faces.
+    mesh_started = time.perf_counter()
+    mesh_copy = BRepBuilderAPI_Copy(shape, True, False)
+    mesh_shape = mesh_copy.Shape()
+    try:
+        breptools.Clean(mesh_shape, True)
+    except TypeError:
+        # Older pythonOCC versions expose only Clean(shape).
+        breptools.Clean(mesh_shape)
+
+    bounds = _shape_bounds(mesh_shape)
     x_span = bounds[3] - bounds[0]
     y_span = bounds[4] - bounds[1]
     if x_span <= 1e-12 or y_span <= 1e-12:
         raise ValueError("XOY projection has zero width or height")
     if linear_deflection is None:
-        linear_deflection = choose_mesh_deflection(shape)
+        linear_deflection = choose_mesh_deflection(mesh_shape)
+    x_edges = [bounds[0] + x_span * index / u for index in range(u + 1)]
+    y_edges = [bounds[1] + y_span * index / v for index in range(v + 1)]
 
-    # Viewer triangulations can be much finer than this workflow requires.
-    # Removing only cached polygonal data makes the runtime deterministic; the
-    # exact BRep geometry and trimming wires remain unchanged.
-    try:
-        # OpenCascade 7.5+ accepts the force flag; pythonocc 7.4 exposes only
-        # Clean(shape). Both variants remove cached triangulation data.
-        breptools.Clean(shape, True)
-    except TypeError:
-        breptools.Clean(shape)
-    mesh_started = time.perf_counter()
     mesher = BRepMesh_IncrementalMesh(
-        shape, float(linear_deflection), False,
+        mesh_shape, float(linear_deflection), False,
         float(angular_deflection), True)
     mesher.Perform()
     if not mesher.IsDone():
@@ -172,7 +175,7 @@ def segment_shape_mesh_grid(shape, u=8, v=6, linear_deflection=None,
         face = face_explorer.Current()
         face_index += 1
         location = TopLoc_Location()
-        triangulation = BRep_Tool.Triangulation(face, location)
+        triangulation = BRep_Tool.Triangulation(mesh_copy.ModifiedShape(face), location)
         if triangulation is None or triangulation.NbTriangles() == 0:
             face_explorer.Next()
             continue
@@ -216,14 +219,16 @@ def segment_shape_mesh_grid(shape, u=8, v=6, linear_deflection=None,
             last_v = min(v - 1, max(0, int((triangle_ymax - bounds[1]) / y_span * v)))
 
             for grid_u in range(first_u, last_u + 1):
-                cell_xmin = bounds[0] + x_span * grid_u / u
-                cell_xmax = bounds[0] + x_span * (grid_u + 1) / u
+                cell_xmin, cell_xmax = x_edges[grid_u], x_edges[grid_u + 1]
                 for grid_v in range(first_v, last_v + 1):
-                    cell_ymin = bounds[1] + y_span * grid_v / v
-                    cell_ymax = bounds[1] + y_span * (grid_v + 1) / v
-                    clipped = _clip_polygon_to_rect(
-                        vertices, cell_xmin, cell_xmax,
-                        cell_ymin, cell_ymax)
+                    cell_ymin, cell_ymax = y_edges[grid_v], y_edges[grid_v + 1]
+                    if (cell_xmin <= triangle_xmin and triangle_xmax <= cell_xmax
+                            and cell_ymin <= triangle_ymin and triangle_ymax <= cell_ymax):
+                        clipped = vertices
+                    else:
+                        clipped = _clip_polygon_to_rect(
+                            vertices, cell_xmin, cell_xmax,
+                            cell_ymin, cell_ymax)
                     if len(clipped) < 3:
                         continue
                     for polygon_index in range(1, len(clipped) - 1):

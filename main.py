@@ -46,8 +46,7 @@ from planning import (
 )
 from renderer import (
     LayerVisibility, PathPointOverlay, ViewpointInspectionOverlay,
-    clear_interactive_selection,
-    erase_all_safely,
+    clear_interactive_selection, clear_scene_safely,
     render_scene as _render_scene,
 )
 from ui_panels import (
@@ -139,10 +138,6 @@ except Exception as _e:
 
 state = AppState()
 
-# Extra lists not in AppState (visual object handles that accumulate between renders)
-center_points_objects = []
-normal_line_objects = []
-
 # Background-task infrastructure
 task_runner = TaskRunner(QtCore, QtWidgets, get_main_window)
 PYTHONOCC_VERSION = getattr(OCC, "VERSION", "unknown")
@@ -230,7 +225,7 @@ def _clear_selected_face_highlight(update=False):
         state.selected_face_highlight = None
 
 
-def _do_render(fit_all=True):
+def _do_render(fit_all=True, *, raise_on_error=False):
     """Centralised scene redraw from current *state*."""
     _clear_selected_face_highlight(update=False)
     _point_overlay.clear()
@@ -262,6 +257,7 @@ def _do_render(fit_all=True):
         selected_face=state.selected_face,
         local_frame_style=read_local_frame_style(_workspace_ui.settings),
         viewpoint_records=candidate_records_for_state(state),
+        raise_on_error=raise_on_error,
     )
     _sync_scene_tree()
     if _scene_tree is not None and _scene_tree.selected is not None:
@@ -466,6 +462,7 @@ def run_occ_native_task(title, message, fn, on_success, on_error=None, cancel_ev
         return None
     finally:
         progress.close()
+        progress.deleteLater()
     on_success(result)
     return None
 
@@ -637,9 +634,8 @@ def _clear_runtime_scene():
     _clear_selected_face_highlight(update=False)
     _point_overlay.clear()
     _viewpoint_overlay.clear()
-    erase_all_safely(display, release_adaptive=True)
-    center_points_objects.clear()
-    normal_line_objects.clear()
+    clear_scene_safely(display)
+    display.Repaint()
 
 
 def new_workstation(event=None):
@@ -726,13 +722,14 @@ def open_workstation_from_path(path, confirm_changes=True):
     try:
         candidate = load_workstation(path)
         old_values = dict(state.__dict__)
+        old_collision_detection_enabled = collision_detection_enabled
         try:
             _clear_runtime_scene()
             state.__dict__.clear()
             state.__dict__.update(candidate.state.__dict__)
             collision_detection_enabled = bool(
                 candidate.settings.get("collision_detection_enabled", True))
-            _do_render(fit_all=not bool(candidate.view_state))
+            _do_render(fit_all=not bool(candidate.view_state), raise_on_error=True)
             _restore_view_state(candidate.view_state)
             _update_workflow(tr(
                 "workstation.open.complete", filename=os.path.basename(path)))
@@ -740,6 +737,7 @@ def open_workstation_from_path(path, confirm_changes=True):
         except Exception:
             state.__dict__.clear()
             state.__dict__.update(old_values)
+            collision_detection_enabled = old_collision_detection_enabled
             _do_render()
             raise
         if candidate.warnings:
@@ -845,7 +843,7 @@ def import_model_from_path(file_path):
 
 
 def clear_model(event=None):
-    global path_planning_prompt_confirmed, _awaiting_face_selection
+    global path_planning_prompt_confirmed
     if _workstation_busy():
         show_topmost_message(tr("common.prompt"), tr("workstation.busy"), type="warning")
         return
@@ -858,40 +856,9 @@ def clear_model(event=None):
         return
 
     try:
-        _clear_selected_face_highlight(update=False)
-        _point_overlay.clear()
-        _viewpoint_overlay.clear()
-        for cs in state.coordinate_systems:
-            try:
-                display.Context.Erase(cs, True)
-            except Exception:
-                pass
-        for obj in state.sensor_volume_objects:
-            try:
-                display.Context.Remove(obj, True)
-            except Exception:
-                try:
-                    display.Context.Erase(obj, True)
-                except Exception:
-                    pass
-        for obj in state.obb_visualizations:
-            try:
-                display.Context.Remove(obj, True)
-            except Exception:
-                try:
-                    display.Context.Erase(obj, True)
-                except Exception:
-                    pass
-
-        erase_all_safely(display)
-        display.Context.UpdateCurrentViewer()
-        display.Repaint()
-
+        _clear_runtime_scene()
         state.reset_all()
-        _awaiting_face_selection = False
         _record_operation("clear_model", summary="model and derived results cleared")
-        center_points_objects.clear()
-        normal_line_objects.clear()
         path_planning_prompt_confirmed = False
 
         _update_workflow(tr("message.clear.success"))

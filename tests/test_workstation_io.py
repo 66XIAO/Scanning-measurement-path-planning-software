@@ -1,15 +1,21 @@
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
+import tracemalloc
 import unittest
 from unittest import mock
 import zipfile
 
 from OCC.Core.Bnd import Bnd_OBB
+from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+from OCC.Core.BRepGProp import brepgprop
 from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox
-from OCC.Core.gp import gp_Dir, gp_Pnt, gp_Vec
+from OCC.Core.GProp import GProp_GProps
+from OCC.Core.gp import gp_Dir, gp_Pln, gp_Pnt, gp_Vec
 
+from geometry import calculate_face_normal
 from state import AppState, ViewpointRecord
 import workstation_io
 from surface_segmentation import SurfacePatch
@@ -109,6 +115,20 @@ class WorkstationRoundTripTests(unittest.TestCase):
             self.assertFalse(loaded.show_optimal_viewpoints)
             self.assertEqual(loaded.optimal_path, [0])
 
+    def test_saved_brep_face_keeps_its_normal_after_loading(self):
+        plane = gp_Pln(gp_Pnt(), gp_Dir(1.0, 0.0, 1.0))
+        face = BRepBuilderAPI_MakeFace(plane, 0.0, 10.0, 0.0, 10.0).Face()
+        state = AppState(current_shape=face, current_faces=[face])
+        with tempfile.TemporaryDirectory() as directory:
+            archive, _ = save_workstation(
+                Path(directory) / "tilted.swstation", capture_workstation(state))
+            restored = load_workstation(archive).state.current_faces[0]
+
+        normal = calculate_face_normal(restored)
+        self.assertAlmostEqual(normal.X(), math.sqrt(0.5))
+        self.assertAlmostEqual(normal.Y(), 0.0)
+        self.assertAlmostEqual(normal.Z(), math.sqrt(0.5))
+
     def test_checksum_failure_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -126,6 +146,67 @@ class WorkstationRoundTripTests(unittest.TestCase):
                         info, b"{}" if info.filename == "state.json" else payload)
             with self.assertRaises(WorkstationError):
                 load_workstation(corrupt)
+
+    def test_embedded_source_does_not_need_its_full_size_in_memory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "model.step"
+            with source.open("wb") as stream:
+                stream.truncate(16 * 1024 * 1024)
+            path = root / "large.swstation"
+            snapshot = capture_workstation(self._state(source))
+
+            for operation, arguments in (
+                    (save_workstation, (path, snapshot)),
+                    (load_workstation, (path,))):
+                with self.subTest(operation=operation.__name__):
+                    tracemalloc.start()
+                    try:
+                        operation(*arguments)
+                        _, peak_bytes = tracemalloc.get_traced_memory()
+                    finally:
+                        tracemalloc.stop()
+                    self.assertLess(peak_bytes, 8 * 1024 * 1024)
+
+    def test_missing_state_checksum_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive, _ = save_workstation(
+                root / "valid.swstation", capture_workstation(AppState()))
+            incomplete = root / "incomplete.swstation"
+            with zipfile.ZipFile(archive) as source, \
+                    zipfile.ZipFile(incomplete, "w") as output:
+                manifest = json.loads(source.read(MANIFEST_NAME))
+                del manifest["members"]["state.json"]
+                output.writestr(MANIFEST_NAME, json.dumps(manifest))
+                output.writestr("state.json", source.read("state.json"))
+
+            with self.assertRaises(WorkstationError):
+                load_workstation(incomplete)
+
+    def test_load_uses_the_same_archive_for_metadata_and_geometry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            before = AppState(model_source_name="original", current_shape=
+                              BRepPrimAPI_MakeBox(2.0, 3.0, 4.0).Shape())
+            after = AppState(model_source_name="replacement", current_shape=
+                             BRepPrimAPI_MakeBox(4.0, 5.0, 6.0).Shape())
+            original, _ = save_workstation(root / "original", capture_workstation(before))
+            replacement, _ = save_workstation(root / "replacement", capture_workstation(after))
+            # A second open of the same path can observe a newer complete save.
+            versions = iter((original, replacement))
+            zip_file = zipfile.ZipFile
+
+            def open_archive(_path, mode):
+                return zip_file(next(versions), mode)
+
+            with mock.patch.object(zipfile, "ZipFile", side_effect=open_archive):
+                loaded = load_workstation(original).state
+
+            properties = GProp_GProps()
+            brepgprop.VolumeProperties(loaded.current_shape, properties)
+            self.assertEqual(loaded.model_source_name, "original")
+            self.assertAlmostEqual(properties.Mass(), 24.0)
 
     def test_upstream_invalidation_clears_stale_downstream_results(self):
         state = AppState()
@@ -145,6 +226,25 @@ class WorkstationRoundTripTests(unittest.TestCase):
         self.assertEqual(state.last_robodk_import, {})
         self.assertEqual(state.last_reachability_report, {})
         self.assertEqual(state.collision_results, [])
+
+    def test_viewpoint_replacement_clears_collision_process_in_saved_state(self):
+        for method, keep_obbs in (("invalidate_after_centers", False),
+                                  ("invalidate_after_viewpoints", False),
+                                  ("invalidate_after_optimal_viewpoints", True)):
+            with self.subTest(method=method):
+                state = AppState(
+                    face_obbs=[Bnd_OBB()], obb_boxes_generated=True,
+                    collision_process_started=True, collision_process_finished=True,
+                    collision_detection_executed=True, collision_results=[True])
+
+                getattr(state, method)()
+
+                self.assertFalse(state.collision_process_started)
+                self.assertFalse(state.collision_process_finished)
+                self.assertFalse(state.collision_detection_executed)
+                self.assertEqual(state.collision_results, [])
+                self.assertEqual(bool(state.face_obbs), keep_obbs)
+                self.assertEqual(state.obb_boxes_generated, keep_obbs)
 
     def test_unsafe_archive_member_is_rejected_before_extraction(self):
         with tempfile.TemporaryDirectory() as directory:

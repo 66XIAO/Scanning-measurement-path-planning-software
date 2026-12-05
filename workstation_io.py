@@ -23,7 +23,8 @@ from OCC.Core.BRep import BRep_Builder
 from OCC.Core.BRepTools import breptools
 from OCC.Core.Bnd import Bnd_OBB
 from OCC.Core.gp import gp_Dir, gp_Pnt, gp_Vec
-from OCC.Core.TopoDS import TopoDS_Shape
+from OCC.Core.TopAbs import TopAbs_FACE
+from OCC.Core.TopoDS import TopoDS_Shape, topods
 
 from pose_transform import parse_extrinsic_config
 from speed_planning_core import SpeedPlanPoint, SpeedPlanResult
@@ -65,6 +66,13 @@ class WorkstationLoadResult:
 
 def _utc_now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def _sha256_stream(stream):
+    checksum = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        checksum.update(chunk)
+    return checksum.hexdigest()
 
 
 def _json_safe(value):
@@ -214,7 +222,7 @@ def _read_shape(path):
     builder = BRep_Builder()
     if not breptools.Read(shape, path, builder) or shape.IsNull():
         raise WorkstationError("OpenCASCADE could not read geometry")
-    return shape
+    return topods.Face(shape) if shape.ShapeType() == TopAbs_FACE else shape
 
 
 def _state_document(state, geometry_ids):
@@ -416,7 +424,7 @@ def save_workstation(path, snapshot):
         checksums = {"state.json": hashlib.sha256(state_bytes).hexdigest()}
         for name, disk_path in members.items():
             with open(disk_path, "rb") as stream:
-                checksums[name] = hashlib.sha256(stream.read()).hexdigest()
+                checksums[name] = _sha256_stream(stream)
         state = snapshot.state
         uses_viewpoint_sampling = (state.viewpoint_parameters != ViewpointParameters()
                                    or state.viewpoint_batch_parameters is not None
@@ -444,7 +452,8 @@ def save_workstation(path, snapshot):
             archive.writestr("state.json", state_bytes)
             for name, disk_path in members.items():
                 archive.write(disk_path, name)
-        _validate_archive(temp_archive, load_geometry=False)
+        with zipfile.ZipFile(temp_archive, "r") as archive:
+            _validate_archive(archive)
         os.replace(temp_archive, path)
         temp_archive = None
         return path, manifest
@@ -475,38 +484,40 @@ def _safe_infos(archive):
     return names
 
 
-def _validate_archive(path, load_geometry=True):
-    with zipfile.ZipFile(path, "r") as archive:
-        names = _safe_infos(archive)
-        if MANIFEST_NAME not in names or "state.json" not in names:
-            raise WorkstationError("Workstation is missing required metadata")
-        manifest = json.loads(archive.read(MANIFEST_NAME).decode("utf-8"))
-        if manifest.get("format") != FORMAT_NAME:
-            raise WorkstationError("Not a supported workstation archive")
-        if int(manifest.get("format_version", -1)) not in (1, 2, FORMAT_VERSION):
-            raise WorkstationError("Unsupported workstation format version")
-        checksums = manifest.get("members")
-        if not isinstance(checksums, dict):
-            raise WorkstationError("Workstation checksum table is missing")
-        for name, expected in checksums.items():
-            if name not in names:
-                raise WorkstationError("Workstation member is missing: {}".format(name))
-            actual = hashlib.sha256(archive.read(name)).hexdigest()
-            if actual != expected:
-                raise WorkstationError("Workstation member checksum failed: {}".format(name))
-        document = json.loads(archive.read("state.json").decode("utf-8"))
-        return manifest, document
+def _validate_archive(archive):
+    names = _safe_infos(archive)
+    if MANIFEST_NAME not in names or "state.json" not in names:
+        raise WorkstationError("Workstation is missing required metadata")
+    manifest = json.loads(archive.read(MANIFEST_NAME).decode("utf-8"))
+    if manifest.get("format") != FORMAT_NAME:
+        raise WorkstationError("Not a supported workstation archive")
+    if int(manifest.get("format_version", -1)) not in (1, 2, FORMAT_VERSION):
+        raise WorkstationError("Unsupported workstation format version")
+    checksums = manifest.get("members")
+    if not isinstance(checksums, dict):
+        raise WorkstationError("Workstation checksum table is missing")
+    if "state.json" not in checksums:
+        raise WorkstationError("Workstation state checksum is missing")
+    for name, expected in checksums.items():
+        if name not in names:
+            raise WorkstationError("Workstation member is missing: {}".format(name))
+        with archive.open(name) as stream:
+            actual = _sha256_stream(stream)
+        if actual != expected:
+            raise WorkstationError("Workstation member checksum failed: {}".format(name))
+    document = json.loads(archive.read("state.json").decode("utf-8"))
+    return manifest, document
 
 
 def load_workstation(path):
     """Fully validate and decode a candidate state without touching the GUI."""
     path = os.path.abspath(os.fspath(path))
-    manifest, document = _validate_archive(path)
     state = AppState()
     temp_dir = tempfile.mkdtemp(prefix="swstation-load-")
     try:
         geometry = {}
         with zipfile.ZipFile(path, "r") as archive:
+            manifest, document = _validate_archive(archive)
             for name in manifest["members"]:
                 if not name.startswith("geometry/"):
                     continue

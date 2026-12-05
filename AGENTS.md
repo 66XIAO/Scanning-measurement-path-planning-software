@@ -6,6 +6,7 @@
 
 文件整理方案见 `docs/plans/PHASE2_REORGANIZATION_PLAN.md` 和
 `docs/plans/PHASE3_REORGANIZATION_PLAN.md`。方案中的包目录是迁移目标，当前源码仍采用根目录平级导入。
+主要热点、已修复的边界和后续架构决策见 `docs/architecture/ENGINEERING_REVIEW_20261204.md`。
 
 ## 主要入口
 
@@ -52,7 +53,8 @@ Windows Qt 5 的离屏插件若没有加载字体，运行这些像素测试时�
 - `equal_param`：每个原始面按 UV 参数范围等分，使用等参数曲线和
   `BOPAlgo_Splitter` 切割，返回 `TopoDS_Face`；等参数不保证等物理尺寸或等面积。
 - `mesh_grid`：按待处理对象的 X/Y 包围范围建立 U×V 网格，裁剪源三角形，
-  每个原始面、每个网格单元内再按连通分量生成 `SurfacePatch`，保留源 CAD 面引用。
+  每个原始面、每个网格单元内再按连通分量生成 `SurfacePatch`。在分析副本上构网，
+  保留源 CAD 面引用和原始显示网格。
 - `main.segment_faces` 使用 `strategy="auto"`；有选中面时仅处理该面，否则处理整个模型。
   自动策略通过 `inspect_shape_topology` 检查线环：任一面的 wire 数大于 1 时，
   整个待处理对象走 `mesh_grid`，否则走 `equal_param`，不是逐面混合分派。
@@ -69,8 +71,9 @@ Windows Qt 5 的离屏插件若没有加载字体，运行这些像素测试时�
   操作方式及参数见 `docs/user/CURVATURE_SEGMENTATION.md`；真实模型验证脚本为
   `scripts/validate_curvature_segmentation.py`，输出保存在 Git 忽略的 `diagnostics/curvature_adaptive/`。
 - 工作站加载器兼容格式 1、2、3。采样点、可调视点参数或候选批次写格式 3，只有旧数据时沿用原格式。
-- 自适应区域边界的 compound / AIS 对象由 viewer 缓存并复用；更换区域集合时移除旧对象。
-  `EraseAll` 只隐藏对象，不要在每次重绘时重新创建大量边界边。
+- `renderer.clear_scene_safely()` 先清除 OCC 选择引用，再释放临时 AIS 对象。
+  同一批自适应区域边界的 compound 和 AIS 对象可随层显隐而复用；
+  更换区域集合、打开工作站或清空模型时移除旧对象。
 - 本机测试需按 `config/local_environment.ps1` 的已有环境加载 `runtime_environment.configure_runtime()`，
   再导入 OCC；直接使用 PATH 中的默认 Python 不等于项目运行环境。
 - 当前名义设备配置为 300 mm 基准距、310×350 mm 扫描区域、250 mm 景深；
