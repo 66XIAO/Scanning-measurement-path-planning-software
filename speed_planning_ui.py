@@ -115,7 +115,15 @@ def get_speed_planning_settings(parent=None, current=None):
     return result
 
 
-def get_robodk_import_settings(parent=None, import_kind="speed"):
+def _robodk_robot_field(QtWidgets, name):
+    field = QtWidgets.QComboBox()
+    field.setEditable(True)
+    field.addItems(["UR10", "AUBO-i16"])
+    field.setCurrentText(name)
+    return field
+
+
+def get_robodk_import_settings(parent=None, import_kind="speed", mapping_metadata=None):
     if import_kind not in ("speed", "path"):
         raise ValueError("import_kind must be 'speed' or 'path'")
     QtCore, QtWidgets = _qt()
@@ -126,12 +134,19 @@ def get_robodk_import_settings(parent=None, import_kind="speed"):
     preferences = QtCore.QSettings(QtCore.QSettings.IniFormat,
                                    QtCore.QSettings.UserScope,
                                    "ScanningPathPlanner", "UI")
-    robot = QtWidgets.QLineEdit(str(preferences.value("robodk/robot_name", "UR10")))
-    frame = QtWidgets.QLineEdit(str(preferences.value("robodk/frame_name", "Frame 2")))
-    tool = QtWidgets.QLineEdit(str(preferences.value("robodk/tool_name", "Creaform MetraSCAN")))
+    mapping_metadata = mapping_metadata or {}
+
+    def item_name(key, default):
+        return (mapping_metadata.get("expected_robodk_" + key) or
+                str(preferences.value("robodk/" + key, default)))
+
+    robot = _robodk_robot_field(QtWidgets, item_name("robot_name", "UR10"))
+    frame = QtWidgets.QLineEdit(item_name("frame_name", "Frame 2"))
+    tool = QtWidgets.QLineEdit(item_name("tool_name", "Creaform MetraSCAN"))
     program = QtWidgets.QLineEdit(
         "IntegratedSpeedPlan" if import_kind == "speed" else "IntegratedPlannedPath")
-    namespace = QtWidgets.QLineEdit("")
+    prefix = QtWidgets.QLineEdit()
+    prefix.setPlaceholderText(tr("dialog.robodk.prefix_placeholder"))
     first_move = QtWidgets.QComboBox()
     first_move.addItem(tr("dialog.robodk.movej_then_movel"), "movej")
     first_move.addItem(tr("dialog.robodk.all_movel"), "movel")
@@ -140,7 +155,7 @@ def get_robodk_import_settings(parent=None, import_kind="speed"):
     layout.addRow(tr("dialog.robodk.frame"), frame)
     layout.addRow(tr("dialog.robodk.tool"), tool)
     layout.addRow(tr("dialog.robodk.program"), program)
-    layout.addRow(tr("dialog.robodk.namespace"), namespace)
+    layout.addRow(tr("dialog.robodk.prefix"), prefix)
     layout.addRow(tr("dialog.robodk.first_move"), first_move)
     layout.addRow(tr("dialog.robodk.replace"), replace)
     buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -151,11 +166,11 @@ def get_robodk_import_settings(parent=None, import_kind="speed"):
     if _exec(dialog) != QtWidgets.QDialog.Accepted:
         return None
     return {
-        "robot_name": robot.text().strip(),
+        "robot_name": robot.currentText().strip(),
         "frame_name": frame.text().strip(),
         "tool_name": tool.text().strip(),
         "program_name": program.text().strip(),
-        "target_namespace": namespace.text().strip() or None,
+        "target_prefix": prefix.text().strip(),
         "first_move": first_move.currentData(),
         "replace": replace.isChecked(),
     }
@@ -171,7 +186,7 @@ def get_robodk_mapping_settings(parent=None):
     dialog.setWindowTitle(tr("dialog.robodk.mapping_title"))
     dialog.setMinimumWidth(460)
     layout = QtWidgets.QFormLayout(dialog)
-    robot = QtWidgets.QLineEdit(str(preferences.value("robodk/robot_name", "UR10")))
+    robot = _robodk_robot_field(QtWidgets, str(preferences.value("robodk/robot_name", "UR10")))
     frame = QtWidgets.QLineEdit(str(preferences.value("robodk/frame_name", "Frame 2")))
     tool = QtWidgets.QLineEdit(str(preferences.value("robodk/tool_name", "Creaform MetraSCAN")))
     explanation = QtWidgets.QLabel(tr("dialog.robodk.mapping_explanation"))
@@ -189,7 +204,7 @@ def get_robodk_mapping_settings(parent=None):
     if _exec(dialog) != QtWidgets.QDialog.Accepted:
         return None
     return {
-        "robot_name": robot.text().strip(),
+        "robot_name": robot.currentText().strip(),
         "frame_name": frame.text().strip(),
         "tool_name": tool.text().strip(),
     }

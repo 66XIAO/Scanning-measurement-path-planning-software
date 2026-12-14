@@ -67,7 +67,7 @@ from speed_planning_ui import (
     get_robodk_mapping_settings,
 )
 from robodk_bridge import (
-    analyze_ur10_reachability, capture_robodk_station_mapping,
+    analyze_robodk_reachability, capture_robodk_station_mapping,
     import_planned_path, import_speed_plan,
 )
 from pose_transform import (
@@ -502,7 +502,7 @@ def _current_path_signature(records=None, metadata=None):
         metadata)
 
 
-def _repair_settings_from_metadata(pose_metadata):
+def _robodk_settings_from_metadata(pose_metadata):
     return {
         "robot_name": pose_metadata.get("expected_robodk_robot_name") or "UR10",
         "frame_name": pose_metadata.get("expected_robodk_frame_name") or "Frame 2",
@@ -1792,7 +1792,9 @@ def import_planned_path_to_robodk(event=None):
             type="error")
         return
 
-    settings = get_robodk_import_settings(get_main_window(), import_kind="path")
+    settings = get_robodk_import_settings(
+        get_main_window(), import_kind="path",
+        mapping_metadata=pose_metadata)
     if not settings:
         return
     if settings.get("replace"):
@@ -1829,7 +1831,7 @@ def import_planned_path_to_robodk(event=None):
 
 
 def analyze_planned_path_reachability(event=None):
-    """Check ordered path poses against the live RoboDK UR10 model."""
+    """Check ordered path poses against the mapped RoboDK robot model."""
     if not state.optimal_path or not state.optimal_viewpoints_with_pose:
         show_topmost_message(tr("common.prompt"), tr("message.require.path"))
         return
@@ -1849,12 +1851,7 @@ def analyze_planned_path_reachability(event=None):
             type="error")
         return
 
-    settings = {
-        "robot_name": pose_metadata.get("expected_robodk_robot_name") or "UR10",
-        "frame_name": pose_metadata.get("expected_robodk_frame_name") or "Frame 2",
-        "tool_name": pose_metadata.get("expected_robodk_tool_name") or
-                     "Creaform MetraSCAN",
-    }
+    settings = _robodk_settings_from_metadata(pose_metadata)
     initial_signature = pose_metadata.get("path_signature") or _current_path_signature(
         records, pose_metadata)
 
@@ -1915,7 +1912,7 @@ def analyze_planned_path_reachability(event=None):
     run_background_task(
         tr("dialog.robodk.reachability_title"),
         tr("message.robodk.reachability_running"),
-        lambda: analyze_ur10_reachability(
+        lambda: analyze_robodk_reachability(
             records, pose_metadata, **settings),
         on_success, on_error)
 
@@ -2013,7 +2010,7 @@ def repair_ur10_reachability_failures(event=None):
             type="error")
         return
 
-    settings = _repair_settings_from_metadata(pose_metadata)
+    settings = _robodk_settings_from_metadata(pose_metadata)
     initial_signature = pose_metadata.get("path_signature") or _current_path_signature(
         records, pose_metadata)
     source_records = pose_metadata.get("source_pose_records", records)
@@ -2024,7 +2021,7 @@ def repair_ur10_reachability_failures(event=None):
         command_records, metadata = transform_pose_records(source, state.extrinsic_config)
         metadata["extrinsic_config_path"] = state.extrinsic_config_path
         metadata["extrinsic_config_sha256"] = state.extrinsic_config_sha256
-        report = dict(analyze_ur10_reachability(
+        report = dict(analyze_robodk_reachability(
             command_records, metadata, **settings))
         report["source_pose_records"] = [dict(record) for record in source]
         report["path_signature"] = compute_path_signature(
@@ -2182,7 +2179,9 @@ def import_speed_plan_to_robodk(event=None):
             tr("common.error"), tr("message.robodk.calibration_required"),
             type="error")
         return
-    settings = get_robodk_import_settings(get_main_window(), import_kind="speed")
+    settings = get_robodk_import_settings(
+        get_main_window(), import_kind="speed",
+        mapping_metadata=state.speed_plan_result.diagnostics)
     if not settings:
         return
     if settings.get("replace"):
@@ -2409,7 +2408,7 @@ Usage Instructions:
   7. Use View, Settings and Help for the camera, panels and preferences
   8. Use File -> Archives -> Save Workstation to preserve the session
   9. Load a validated T_tool_scanner from 'Calibration' before production import
-  10. Check UR10 reachability using the current RoboDK robot model
+  10. Check path reachability using the mapped RoboDK robot model
   11. After path ordering, use 'Speed Planning' to plan constrained per-pose speeds
   12. Export Pose+Speed CSV or import Set Speed -> Move pairs to RoboDK
 """

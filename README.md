@@ -2,7 +2,7 @@
 
 **English** | [中文](README_zh-CN.md)
 
-A research-oriented desktop application for **CAD-based robotic scanning and measurement path planning**. The project integrates 3D model processing, surface segmentation, viewpoint generation, open-path optimization, speed planning, pose transformation, and RoboDK-based UR10 reachability analysis into a unified workflow.
+A research-oriented desktop application for **CAD-based robotic scanning and measurement path planning**. The project integrates 3D model processing, surface segmentation, viewpoint generation, open-path optimization, speed planning, pose transformation, and RoboDK-based UR10 and AUBO-i16 reachability analysis into a unified workflow.
 
 ## Portable workstations
 
@@ -61,11 +61,11 @@ The following screenshots illustrate representative stages of the software workf
   - Path speed planning and visualization.
   - CSV export for downstream analysis and robot execution workflows.
 
-- **RoboDK / UR10 integration**
+- **RoboDK integration**
   - Import planned paths and speed-planned paths into RoboDK.
   - Read and manage RoboDK station/frame/tool mappings.
   - Load scanner-to-tool extrinsic calibration and transform planned poses.
-  - Check UR10 reachability using RoboDK inverse kinematics, model joint limits, and forward-kinematics residual verification.
+  - Check UR10 and AUBO-i16 reachability using RoboDK inverse kinematics, model joint limits, and forward-kinematics residual verification.
   - Repair unreachable path points by searching reachable candidates from the **same CAD surface patch**, considering local path-length variation and joint discontinuity, followed by optional re-planning.
 
 - **Bilingual interface and tests**
@@ -92,7 +92,7 @@ Pose / calibration transformation
       ↓
 RoboDK import
       ↓
-UR10 reachability check
+RoboDK reachability check
       ↓
 Repair unreachable points / optional re-planning
       ↓
@@ -125,7 +125,7 @@ The repository is intended as an experimental platform, so algorithm parameters 
 ├─ speed_planning_ui.py       # Speed-planning UI
 ├─ pose_transform.py          # Pose and calibration transformation
 ├─ robodk_bridge.py           # RoboDK interface / compatibility layer
-├─ reachability_repair.py     # UR10 unreachable-point repair
+├─ reachability_repair.py     # RoboDK unreachable-point repair
 ├─ i18n.py                    # Internationalization
 ├─ locales/                   # Chinese / English UI resources
 ├─ tests/                     # Unit tests

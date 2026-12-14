@@ -22,6 +22,9 @@
 - `curvature_segmentation.py`：独立的曲率自适应分割与 `AdaptivePatch`；`patch_geometry.py`：区域记录的下游几何适配。
 - `viewpoints.py`：视点生成与筛选；`planning.py`：顺序、贪心、ABC、MSCGA 路径规划。
 - `speed_planning_core.py`：速度规划；`robodk_bridge.py`：RoboDK 接口。
+  可达性检查与候选修复使用工作站映射中的 `UR10` 或 `AUBO-i16` 模型。
+  路径和速度导入均使用「前缀 + 序号」命名目标点，空前缀按 `P` 处理。
+  RoboDK 4 在添加 Move 指令时记录目标名，须先赋予最终目标名称再创建指令。
 - `workstation_io.py`：`.swstation` 工作站保存与恢复。
 - `tests/`：单元测试；`scripts/`：模型验证及界面检查脚本；`locales/`：中英文界面资源。
 

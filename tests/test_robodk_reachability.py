@@ -189,9 +189,22 @@ class RoboDKReachabilityTests(unittest.TestCase):
                     [pose(1, 200.0)], data)
         import_api.assert_not_called()
 
-    def test_rejects_non_ur10_before_opening_robodk(self):
+    def test_uses_aubo_model_from_station_mapping(self):
+        rdk = FakeRDK()
+        rdk.robot.name = "AUBO-i16"
+        rdk.base.name = "AUBO-i16 Base"
+        data = metadata()
+        data.update(expected_robodk_robot_name=rdk.robot.name,
+                    expected_robodk_base_name=rdk.base.name)
+        with patch.object(robodk_bridge, "_import_api", return_value=fake_api(rdk)):
+            report = robodk_bridge.analyze_robodk_reachability(
+                [pose(1, 200.0)], data, robot_name="AUBO-i16")
+        self.assertEqual(report["robot"], "AUBO-i16")
+        self.assertEqual(report["reachable_count"], 1)
+
+    def test_rejects_unsupported_robot_before_opening_robodk(self):
         with patch.object(robodk_bridge, "_import_api") as import_api:
-            with self.assertRaisesRegex(ValueError, "only robot UR10"):
+            with self.assertRaisesRegex(ValueError, "supports robots UR10 and AUBO-i16"):
                 robodk_bridge.analyze_ur10_reachability(
                     [pose(1, 200.0)], metadata(), robot_name="UR5")
         import_api.assert_not_called()

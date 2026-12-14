@@ -12,8 +12,8 @@ post-path constrained speed planning and RoboDK program generation.
 4. Use **Calibration -> Read current RoboDK station mapping...** to capture the
    open station's Base/workpiece/scanner-TCP transforms, or load an existing
    validated scanner/tool mapping.
-5. Use **Path Planning -> Check UR10 path reachability** to evaluate all path
-   poses with the current RoboDK UR10 model, its joint limits, and an FK
+5. Use **Path Planning -> Check RoboDK path reachability** to evaluate all path
+   poses with the mapped UR10 or AUBO-i16 model, its joint limits, and an FK
    residual check. This operation is read-only.
 6. Optionally use **Path Planning -> Import planned path to RoboDK** to create a
    movement-only program for checking the ordered poses before speed planning.
@@ -43,14 +43,20 @@ instructions. It does not set or validate speed, so it is a geometry/station
 inspection artifact rather than a production speed-validation result. Both
 RoboDK import modes retain station/frame/tool checks and transactional rollback.
 
-RoboDK tree lookup is exact and rejects blank or duplicate robot, frame, tool,
-program and generated-target names; RoboDK's closest-name fallback is never
-accepted. Replacing a generated namespace inventories every exact
-`<namespace>P<number>` target, including targets left by a previously longer
-path, while leaving similar prefixes untouched. Publication uses a temporary
-program and targets. On failure it vacates newly published names, restores all
-old backups independently, removes new objects best-effort, and restores
-rendering before returning the original error plus any cleanup diagnostics.
+Both import dialogs use the robot, frame and tool names from the mapping as
+defaults. Select `AUBO-i16` when capturing a mapping for that robot.
+Leave **Target prefix** blank to generate `P1`, `P2`, …, or enter `A` to
+generate `A1`, `A2`, …. The Move instructions use the same names.
+When storing a path program and a speed program in the same station, give them
+distinct target prefixes.
+
+Replacement identifies the old program by its exact name and reclaims targets
+in the selected frame that its Move instructions identify by name. Targets
+shared with another program's Move instructions are preserved. If an older
+program displays temporary names inside its Move instructions, review its old
+targets separately after importing. The importer reports a name conflict if
+another target already occupies a requested name. If a publish step fails, the
+importer restores the previous items and removes objects from the failed import.
 
 For `robodk_tcp_is_scanner`, `T_flange_scanner` must match the selected RoboDK
 Tool TCP. For `separate_tool_frame`, planning/export can still read an older
@@ -60,14 +66,13 @@ configured position/orientation tolerances.
 
 Schema 1.2 keeps station and robot-Base relationships separate:
 `T_station_reference_frame` expresses the workpiece/reference frame in the
-RoboDK station origin, while `T_base_workpiece` expresses it in UR10 Base.
+RoboDK station origin, while `T_base_workpiece` expresses it in the robot Base.
 The capture action also stores `T_station_robot_base` and rejects a file unless
 `inverse(T_station_robot_base) * T_station_reference_frame` equals
 `T_base_workpiece`. Capturing is read-only and marks the result
 `station_verified`; it is not physical scanner/CAD calibration.
 
-UR10 reachability reuses the robot-model APIs built into RoboDK rather than the
-Universal Robots postprocessor. For each command TCP pose it evaluates
+Reachability uses the robot-model APIs built into RoboDK. For each command TCP pose it evaluates
 `T_base_flange = T_base_workpiece * T_workpiece_tcp * inverse(T_flange_tcp)`,
 calls `SolveIK_All`, filters solutions using `JointLimits`, selects a branch
 near the previous joints, and verifies it with `SolveFK`. It creates no station

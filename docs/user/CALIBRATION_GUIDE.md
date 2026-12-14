@@ -29,9 +29,9 @@ T_world_tool    = T_world_scanner × inverse(T_tool_scanner)
 
 当配置来自当前打开的RoboDK工作站时，还会保存：
 
-- `T_station_robot_base`：UR10 Base在RoboDK站点全局坐标系中的位姿；
+- `T_station_robot_base`：机器人基座在 RoboDK 工作站全局坐标系中的位姿；
 - `T_station_reference_frame`：所选参考系（例如`Frame 2`）在站点全局坐标系中的位姿；
-- `T_base_workpiece`：工件/参考系在UR10 Base坐标系中的位姿；
+- `T_base_workpiece`：工件参考系在机器人基座坐标系中的位姿；
 - `T_flange_scanner`：扫描仪TCP在机器人法兰坐标系中的位姿。
 
 三条参考系关系必须满足：
@@ -55,8 +55,8 @@ T_base_workpiece = inverse(T_station_robot_base) × T_station_reference_frame
 3. 若使用独立命令工具而不是“RoboDK TCP即扫描仪”的模式，复制示例文件并填入
    实测`T_tool_scanner`，先保持`unvalidated`。
 4. 也可以通过`Calibration -> 加载扫描仪到工具的外参`重新加载已有JSON。
-5. 路径排序后，使用`Path Planning -> 检查 UR10 路径可达性`。软件读取当前
-   RoboDK UR10模型的`SolveIK_All`、`JointLimits`和`SolveFK`结果，不创建目标点、
+5. 路径排序后，使用`Path Planning -> 检查 RoboDK 路径可达性`。软件读取工作站映射指定
+   机器人的 `SolveIK_All`、`JointLimits` 和 `SolveFK` 结果，不创建目标点、
    程序或机器人运动。
 6. 运行速度规划并导出CSV；检查其中source pose与command pose是否符合安装方向。
 7. 在多个位置和姿态下，用已知基准件验证扫描仪实际视线/测点与理论结果。
@@ -80,7 +80,8 @@ RoboDK返回的全部逆解先按当前机器人模型的关节限位过滤，�
 - 每行保存frame、config id、是否应用、是否验证。
 - 同名`.metadata.json`保存矩阵、配置SHA256、诊断、算法和警告。
 - 缺失或未验证外参时，可做研究规划和导出，但UI及`robodk_bridge.py`都会拒绝RoboDK导入。
-- 可达性报告使用当前打开的RoboDK机器人模型，当前版本仅允许精确名称`UR10`。
+- 可达性支持工作站中的 `UR10` 和 `AUBO-i16`。切换机器人后，在「读取当前 RoboDK
+  工作站映射」中选择对应机器人、参考系和工具，保存并启用该站点的映射。
 
 ## 本阶段仍缺少的真实输入
 

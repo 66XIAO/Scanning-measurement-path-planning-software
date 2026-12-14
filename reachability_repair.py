@@ -1,4 +1,4 @@
-"""Helpers for repairing unreachable UR10 path points.
+"""Helpers for repairing unreachable RoboDK path points.
 
 The module stays free of Qt and OCC viewer state so it can be unit-tested
 independently from the desktop application.

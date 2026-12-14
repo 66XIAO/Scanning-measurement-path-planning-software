@@ -225,6 +225,48 @@ def _generated_target_inventory(rdk, item_type, namespace):
     return [entry[2] for entry in matches]
 
 
+def _program_move_names(program):
+    for index in range(program.InstructionCount()):
+        name, instruction_type, *_ = program.Instruction(index)
+        if instruction_type == 0:
+            match = re.fullmatch(r"Move[JL]\s*\((.*)\)", name)
+            if match is not None:
+                yield match[1]
+
+
+def _targets_to_replace(rdk, api, program, frame, target_names):
+    """Replace only targets identified by the program being replaced."""
+    inventory = _item_inventory(rdk, api["ITEM_TYPE_TARGET"])
+    if inventory is None:
+        raise RuntimeError("Safe RoboDK target replacement requires ItemList support")
+    target_names = set(target_names)
+    previous_names = set(_program_move_names(program)) if program is not None else set()
+    shared_names = set()
+    if previous_names:
+        for other in _item_inventory(rdk, api["ITEM_TYPE_PROGRAM"]):
+            if other.Name() != program.Name():
+                shared_names.update(_program_move_names(other))
+
+    owned = []
+    seen = set()
+    for target in inventory:
+        name = target.Name()
+        if name in seen and (name in target_names or name in previous_names):
+            raise RuntimeError("Duplicate RoboDK targets have the exact name: " + name)
+        seen.add(name)
+        if name in previous_names and name not in shared_names and target.Parent().Name() == frame.Name():
+            owned.append(target)
+
+    # Older versions cached the temporary name in each Move instruction.
+    # Leave those legacy targets available for review because their links
+    # cannot be verified by name on RoboDK 4.
+    collisions = target_names & (seen - {item.Name() for item in owned})
+    if collisions:
+        raise RuntimeError("RoboDK target name already in use: {}. Choose a different prefix.".format(
+            min(collisions)))
+    return owned
+
+
 def _prepare_planned_path_points(records: Iterable[object]):
     """Normalise an ordered path before opening a RoboDK connection."""
     points = []
@@ -563,12 +605,12 @@ def _verify_tool_mapping(rdk, robot, frame, tool, diagnostics,
     return verification
 
 
-def analyze_ur10_reachability(
+def analyze_robodk_reachability(
         records: Iterable[object], diagnostics: Mapping[str, object],
         robot_name="UR10", frame_name="Frame 2",
         tool_name="Creaform MetraSCAN", position_tolerance_mm=0.05,
         orientation_tolerance_deg=0.05):
-    """Evaluate ordered command TCP poses with RoboDK's UR10 robot model.
+    """Evaluate ordered command TCP poses with RoboDK's robot model.
 
     This is a read-only station operation. It creates no targets or programs,
     does not change robot joints, and does not execute motion. ``records`` are
@@ -590,16 +632,16 @@ def analyze_ur10_reachability(
     diagnostics = dict(diagnostics)
     if not diagnostics.get("extrinsic_validated", False):
         raise ValueError(
-            "UR10 reachability requires a verified scanner TCP/tool mapping")
+            "RoboDK reachability requires a verified scanner TCP/tool mapping")
     if diagnostics.get("T_base_workpiece") is None:
         raise ValueError(
-            "UR10 reachability requires T_base_workpiece in the station mapping")
+            "RoboDK reachability requires T_base_workpiece in the station mapping")
 
     robot_name = _required_name(robot_name, "robot")
     frame_name = _required_name(frame_name, "frame")
     tool_name = _required_name(tool_name, "tool")
-    if robot_name != "UR10":
-        raise ValueError("Reachability analysis currently supports only robot UR10")
+    if robot_name not in ("UR10", "AUBO-i16"):
+        raise ValueError("RoboDK reachability supports robots UR10 and AUBO-i16")
     position_tolerance_mm = float(position_tolerance_mm)
     orientation_tolerance_deg = float(orientation_tolerance_deg)
     if (not math.isfinite(position_tolerance_mm) or position_tolerance_mm <= 0 or
@@ -619,19 +661,19 @@ def analyze_ur10_reachability(
     current_joints = [float(value) for value in robot.Joints().tolist()]
     if len(current_joints) != 6:
         raise RuntimeError(
-            "RoboDK item {} has {} joints; UR10 requires 6".format(
+            "RoboDK item {} has {} joints; reachability requires 6".format(
                 robot_name, len(current_joints)))
     lower_matrix, upper_matrix, joint_type = robot.JointLimits()
     lower_limits = [float(value) for value in lower_matrix.tolist()]
     upper_limits = [float(value) for value in upper_matrix.tolist()]
     if len(lower_limits) != 6 or len(upper_limits) != 6:
-        raise RuntimeError("RoboDK UR10 joint limits must contain 6 values")
+        raise RuntimeError("RoboDK {} joint limits must contain 6 values".format(robot_name))
     for axis, (lower, upper) in enumerate(
             zip(lower_limits, upper_limits), start=1):
         if (not math.isfinite(lower) or not math.isfinite(upper) or
                 lower > upper):
             raise RuntimeError(
-                "RoboDK UR10 joint {} has invalid limits".format(axis))
+                "RoboDK {} joint {} has invalid limits".format(robot_name, axis))
 
     base_workpiece_rows = diagnostics["T_base_workpiece"]
     tool_rows = _matrix_rows(tool.PoseTool())
@@ -757,6 +799,10 @@ def analyze_ur10_reachability(
             "collision, dynamics and physical calibration are not validated",
         ],
     }
+
+
+# Keep the original entry point available for existing scripts.
+analyze_ur10_reachability = analyze_robodk_reachability
 
 
 def _delete_if_valid(item):
@@ -930,18 +976,22 @@ def _rollback_program_publish(program, created_targets, backup_items,
 
 
 def _transactional_program_import(
-        rdk, api, robot, frame, tool, points, program_name, namespace,
+        rdk, api, robot, frame, tool, points, program_name, prefix, legacy_namespace,
         first_move, replace, configure_point: Callable,
         validate_program: Callable):
     """Build, validate, and atomically publish one generated RoboDK program."""
-    target_names = [namespace + "P{}".format(i + 1)
+    target_names = [prefix + str(i + 1)
                     for i in range(len(points))]
     existing_program = _find_optional_item(
         rdk, program_name, api["ITEM_TYPE_PROGRAM"], "program")
-    existing_targets = _generated_target_inventory(
-        rdk, api["ITEM_TYPE_TARGET"], namespace)
     if existing_program is not None and not replace:
         raise RuntimeError("Program already exists: {}".format(program_name))
+    if legacy_namespace is not None:
+        existing_targets = _generated_target_inventory(
+            rdk, api["ITEM_TYPE_TARGET"], legacy_namespace)
+    else:
+        existing_targets = _targets_to_replace(
+            rdk, api, existing_program, frame, target_names)
     if existing_targets and not replace:
         raise RuntimeError("Generated target namespace already exists: {}".format(
             existing_targets[0].Name()))
@@ -949,7 +999,7 @@ def _transactional_program_import(
     token = uuid.uuid4().hex[:10]
     temp_program_name = "{}__tmp_{}".format(_safe_name(program_name), token)
     temp_target_names = ["{}__tmp_{}_P{}".format(
-        _safe_name(namespace), token, i + 1) for i in range(len(points))]
+        _safe_name(prefix), token, i + 1) for i in range(len(points))]
     program = None
     created_targets = []
     backup_items = []
@@ -963,16 +1013,12 @@ def _transactional_program_import(
         program.setFrame(frame)
         program.setTool(tool)
 
-        for index, (point, temp_name) in enumerate(
-                zip(points, temp_target_names)):
+        for point, temp_name in zip(points, temp_target_names):
             target = rdk.AddTarget(temp_name, frame, robot)
             created_targets.append(target)
             _assert_created_item(target, temp_name, "temporary target")
             target.setPose(_pose(point, api))
             target.setAsCartesianTarget()
-            configure_point(program, point, index, target, first_move)
-
-        validation_result = validate_program(program, points)
 
         old_items = []
         if existing_program is not None:
@@ -994,6 +1040,13 @@ def _transactional_program_import(
         _rename_exact(program, program_name, "new program")
         for target, final_name in zip(created_targets, target_names):
             _rename_exact(target, final_name, "new target")
+
+        # RoboDK 4 caches the name when it creates a Move instruction.
+        for index, (point, target) in enumerate(zip(points, created_targets)):
+            configure_point(program, point, index, target, first_move)
+        validation_result = validate_program(program, points)
+        if list(_program_move_names(program)) != target_names:
+            raise RuntimeError("RoboDK movement names do not match the imported targets")
 
         # Render restoration is part of the transaction.  If it fails, keep the
         # backups and roll the publication back before retrying restoration.
@@ -1051,10 +1104,22 @@ def _configure_pose_only_point(program, _point, index, target, first_move):
     _add_move(program, target, index, first_move)
 
 
+def _target_prefix(target_prefix, target_namespace):
+    if target_namespace is not None:
+        if target_prefix is not None:
+            raise ValueError("Specify only one of target_prefix and target_namespace")
+        return target_namespace + "P"
+    if target_prefix is None:
+        return "P"
+    if not isinstance(target_prefix, str) or "\n" in target_prefix or "\r" in target_prefix:
+        raise ValueError("RoboDK target prefix must be a single line of text")
+    return target_prefix.strip() or "P"
+
+
 def import_speed_plan(result, robot_name="UR10", frame_name="Frame 2",
                       tool_name="Creaform MetraSCAN", program_name="IntegratedSpeedPlan",
                       target_namespace: Optional[str] = None, first_move="movej",
-                      replace=False):
+                      replace=False, *, target_prefix: Optional[str] = None):
     """Create a RoboDK program and verify one speed instruction per pose."""
     if not result.points:
         raise ValueError("Speed plan is empty")
@@ -1070,6 +1135,7 @@ def import_speed_plan(result, robot_name="UR10", frame_name="Frame 2",
     tool_name = _required_name(tool_name, "tool")
     program_name = _required_name(program_name, "program")
     target_namespace = _optional_name(target_namespace, "target namespace")
+    prefix = _target_prefix(target_prefix, target_namespace)
     for point in result.points:
         values = (point.linear_speed, point.linear_accel, point.joint_speed, point.joint_accel)
         if not all(math.isfinite(float(value)) and float(value) > 0 for value in values):
@@ -1083,16 +1149,17 @@ def import_speed_plan(result, robot_name="UR10", frame_name="Frame 2",
         rdk, robot, frame, tool, result.diagnostics,
         robot_name, frame_name, tool_name)
 
-    namespace = target_namespace or (_safe_name(program_name) + "_")
     publication = _transactional_program_import(
-        rdk, api, robot, frame, tool, result.points, program_name, namespace,
+        rdk, api, robot, frame, tool, result.points, program_name, prefix, target_namespace,
         first_move, replace, _configure_speed_point, _validate_program)
     instructions, expected_commands, parameter_readback = publication[
         "validation_result"]
     return {
         "station": tool_mapping_verification["station"],
         "program": program_name,
-        "target_namespace": namespace,
+        "target_namespace": target_namespace,
+        "target_prefix": prefix,
+        "target_names": publication["target_names"],
         "pose_count": len(result.points),
         "instruction_count": len(instructions),
         "instructions": instructions,
@@ -1110,7 +1177,8 @@ def import_planned_path(records: Iterable[object], diagnostics: Mapping[str, obj
                         tool_name="Creaform MetraSCAN",
                         program_name="IntegratedPlannedPath",
                         target_namespace: Optional[str] = None,
-                        first_move="movej", replace=False):
+                        first_move="movej", replace=False, *,
+                        target_prefix: Optional[str] = None):
     """Create a movement-only RoboDK program from ordered command poses.
 
     ``records`` accepts mappings, pose-like objects, or 8-value iterables in
@@ -1138,6 +1206,7 @@ def import_planned_path(records: Iterable[object], diagnostics: Mapping[str, obj
     tool_name = _required_name(tool_name, "tool")
     program_name = _required_name(program_name, "program")
     target_namespace = _optional_name(target_namespace, "target namespace")
+    prefix = _target_prefix(target_prefix, target_namespace)
 
     api = _import_api()
     rdk = api["Robolink"]()
@@ -1148,16 +1217,17 @@ def import_planned_path(records: Iterable[object], diagnostics: Mapping[str, obj
         rdk, robot, frame, tool, diagnostics,
         robot_name, frame_name, tool_name)
 
-    namespace = target_namespace or (_safe_name(program_name) + "_")
     publication = _transactional_program_import(
-        rdk, api, robot, frame, tool, points, program_name, namespace,
+        rdk, api, robot, frame, tool, points, program_name, prefix, target_namespace,
         first_move, replace, _configure_pose_only_point,
         _validate_planned_path_program)
     instructions = publication["validation_result"]
     return {
         "station": tool_mapping_verification["station"],
         "program": program_name,
-        "target_namespace": namespace,
+        "target_namespace": target_namespace,
+        "target_prefix": prefix,
+        "target_names": publication["target_names"],
         "pose_count": len(points),
         "source_pose_indices": [point.index for point in points],
         "instruction_count": len(instructions),

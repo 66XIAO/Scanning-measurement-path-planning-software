@@ -73,6 +73,9 @@ class FakeItem:
     def setAsCartesianTarget(self):
         pass
 
+    def Parent(self):
+        return self.rdk.Item("Frame 2", 2)
+
     def PoseTool(self):
         return FakeMatrix(self.tool_pose)
 
@@ -111,11 +114,11 @@ class FakeProgram(FakeItem):
             raise RuntimeError("simulated move failure")
         self.instructions.append((name, 0, 1, 0, None, None))
 
-    def MoveJ(self, _target):
-        self._move("MoveJ")
+    def MoveJ(self, target):
+        self._move("MoveJ ({})".format(target.Name()))
 
-    def MoveL(self, _target):
-        self._move("MoveL")
+    def MoveL(self, target):
+        self._move("MoveL ({})".format(target.Name()))
 
     def InstructionCount(self):
         return len(self.instructions)
@@ -269,7 +272,7 @@ class RoboDKBridgeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Duplicate RoboDK targets"):
                 robodk_bridge.import_planned_path(
                     sample_records(2), separate_tool_mapping_metadata(),
-                    tool_name="Tool", program_name="Path", replace=True)
+                    tool_name="Tool", program_name="Path", target_namespace="Path_", replace=True)
         self.assertTrue(first.Valid())
         self.assertTrue(duplicate.Valid())
 
@@ -282,7 +285,7 @@ class RoboDKBridgeTests(unittest.TestCase):
         with patch.object(robodk_bridge, "_import_api", return_value=fake_api(rdk)):
             robodk_bridge.import_planned_path(
                 sample_records(2), separate_tool_mapping_metadata(),
-                tool_name="Tool", program_name="Path", replace=True)
+                tool_name="Tool", program_name="Path", target_namespace="Path_", replace=True)
         self.assertTrue(other_program.Valid())
         self.assertEqual(other_program.Name(), "Path Backup")
         self.assertTrue(other_target.Valid())
@@ -303,7 +306,7 @@ class RoboDKBridgeTests(unittest.TestCase):
         with patch.object(robodk_bridge, "_import_api", return_value=fake_api(rdk)):
             report = robodk_bridge.import_planned_path(
                 sample_records(2), separate_tool_mapping_metadata(),
-                tool_name="Tool", program_name="Path", replace=True)
+                tool_name="Tool", program_name="Path", target_namespace="Path_", replace=True)
 
         self.assertEqual(report["pose_count"], 2)
         self.assertFalse(old_program.Valid())
@@ -321,7 +324,7 @@ class RoboDKBridgeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "setFrame failure"):
                 robodk_bridge.import_planned_path(
                     sample_records(2), separate_tool_mapping_metadata(),
-                    tool_name="Tool", program_name="Path", replace=True)
+                    tool_name="Tool", program_name="Path", target_namespace="Path_", replace=True)
         self.assertIs(rdk.Item("Path", 4), old)
         self.assertEqual(rdk.render_calls, [False, True])
         self.assertEqual([item.Name() for item in rdk.ItemList(4)], ["Path"])
@@ -336,7 +339,7 @@ class RoboDKBridgeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Render failure"):
                 robodk_bridge.import_planned_path(
                     sample_records(2), separate_tool_mapping_metadata(),
-                    tool_name="Tool", program_name="Path", replace=True)
+                    tool_name="Tool", program_name="Path", target_namespace="Path_", replace=True)
         self.assertIs(rdk.Item("Path", 4), old_program)
         self.assertIs(rdk.Item("Path_P1", 5), old_target)
         self.assertFalse(rdk.Item("Path_P2", 5).Valid())
@@ -360,7 +363,7 @@ class RoboDKBridgeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "item rename failure") as caught:
                 robodk_bridge.import_planned_path(
                     sample_records(2), separate_tool_mapping_metadata(),
-                    tool_name="Tool", program_name="Path", replace=True)
+                    tool_name="Tool", program_name="Path", target_namespace="Path_", replace=True)
         self.assertIs(rdk.Item("Path", 4), old_program)
         self.assertIs(rdk.Item("Path_P1", 5), old_targets[0])
         self.assertIs(rdk.Item("Path_P2", 5), old_targets[1])
@@ -379,7 +382,7 @@ class RoboDKBridgeTests(unittest.TestCase):
         with patch.object(robodk_bridge, "_import_api", return_value=fake_api(rdk)):
             report = robodk_bridge.import_planned_path(
                 sample_records(2), separate_tool_mapping_metadata(),
-                tool_name="Tool", program_name="Path", replace=True)
+                tool_name="Tool", program_name="Path", target_namespace="Path_", replace=True)
 
         self.assertTrue(rdk.Item("Path", 4).Valid())
         self.assertTrue(report["replace_committed"])
@@ -418,11 +421,37 @@ class RoboDKBridgeTests(unittest.TestCase):
         self.assertEqual(program.speed_calls, [])
         self.assertEqual(
             [instruction[0] for instruction in program.instructions],
-            ["Frame", "Tool", "MoveJ", "MoveL", "MoveL"])
+            ["Frame", "Tool", "MoveJ (P1)", "MoveL (P2)", "MoveL (P3)"])
         self.assertEqual(report["pose_count"], 3)
         self.assertEqual(report["instruction_count"], 5)
         self.assertEqual(report["source_pose_indices"], [1, 2, 3])
         self.assertFalse(report["speed_commands_applied"])
+
+    def test_custom_prefix_and_replacement_keep_unrelated_targets(self):
+        rdk = FakeRDK()
+        unrelated = FakeItem(rdk, "A4", 5)
+        rdk.items[(5, unrelated.Name())] = unrelated
+        with patch.object(robodk_bridge, "_import_api", return_value=fake_api(rdk)):
+            settings = dict(tool_name="Tool", program_name="Path", target_prefix=" A ")
+            first = robodk_bridge.import_planned_path(
+                sample_records(3), separate_tool_mapping_metadata(), **settings)
+            self.assertEqual(first["target_names"], ["A1", "A2", "A3"])
+            second = robodk_bridge.import_planned_path(
+                sample_records(2), separate_tool_mapping_metadata(), replace=True, **settings)
+            self.assertEqual(second["target_names"], ["A1", "A2"])
+            self.assertFalse(rdk.Item("A3", 5).Valid())
+            self.assertTrue(unrelated.Valid())
+
+    def test_replace_does_not_claim_another_programs_default_targets(self):
+        rdk = FakeRDK()
+        with patch.object(robodk_bridge, "_import_api", return_value=fake_api(rdk)):
+            data = sample_records(2), separate_tool_mapping_metadata()
+            robodk_bridge.import_planned_path(*data, tool_name="Tool", program_name="Other")
+            original_target = rdk.Item("P1", 5)
+            with self.assertRaisesRegex(RuntimeError, "target name already in use: P1"):
+                robodk_bridge.import_planned_path(
+                    *data, tool_name="Tool", program_name="Path", replace=True)
+            self.assertIs(rdk.Item("P1", 5), original_target)
 
     def test_planned_path_rejects_unvalidated_mapping_before_connection(self):
         with patch.object(robodk_bridge, "_import_api") as import_api:
@@ -469,8 +498,8 @@ class RoboDKBridgeTests(unittest.TestCase):
             report = robodk_bridge.import_planned_path(
                 command_records, metadata, tool_name="Tool", program_name="Path")
 
-        first_target = rdk.Item("Path_P1", 5)
-        second_target = rdk.Item("Path_P2", 5)
+        first_target = rdk.Item("P1", 5)
+        second_target = rdk.Item("P2", 5)
         self.assertAlmostEqual(first_target.pose[2, 3], 400.0)
         self.assertAlmostEqual(second_target.pose[2, 3], 500.0)
         self.assertEqual(
@@ -485,7 +514,7 @@ class RoboDKBridgeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "simulated move failure"):
                 robodk_bridge.import_planned_path(
                     sample_records(3), separate_tool_mapping_metadata(),
-                    tool_name="Tool", program_name="Path", replace=True)
+                    tool_name="Tool", program_name="Path", target_namespace="Path_", replace=True)
         self.assertTrue(old.Valid())
         self.assertIs(rdk.Item("Path", 4), old)
 

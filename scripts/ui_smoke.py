@@ -493,7 +493,7 @@ def main_smoke():
         failures = sum(not point["reachable"] for point in points)
         return {"points": points, "unreachable_count": failures, "all_reachable": failures == 0}
     with mock.patch.object(main.state, "extrinsic_config", mapping), \
-            mock.patch.object(main, "analyze_ur10_reachability", side_effect=reachability_fixture), \
+            mock.patch.object(main, "analyze_robodk_reachability", side_effect=reachability_fixture), \
             mock.patch.object(main, "show_topmost_message", side_effect=lambda title, message, type="info": (
                 "no" if type == "question" else show_message(title, message, type))), \
             mock.patch.object(main, "run_background_task", background_task_runner):
