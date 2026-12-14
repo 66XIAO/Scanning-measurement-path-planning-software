@@ -18,6 +18,7 @@ ACTION_ICONS = {
     "action.generate_center_viewpoints": "viewpoints",
     "action.generate_candidate_viewpoints": "viewpoints",
     "action.filter_optimal_viewpoints": "optimize", "action.plan_path": "path",
+    "action.reverse_path": "path",
     "action.toggle_collision_detection": "collision",
     "action.set_sensor_parameters": "sensor", "action.create_sensor_volumes": "sensor",
     "action.generate_min_bounding_boxes": "bounding-box",
@@ -70,7 +71,9 @@ RIBBON_PAGES = (
     ("ribbon.path_planning", (
         ("ribbon.group.surface", ("action.select_single_face", "action.segment_faces", "action.segment_curvature", "action.get_centers")),
         ("ribbon.group.viewpoints", ("action.generate_center_viewpoints", "action.generate_candidate_viewpoints", "action.filter_optimal_viewpoints")),
-        ("ribbon.group.path", ("action.connect_sequentially", "action.solve_greedy", "action.solve_abc", "action.solve_mscga", "action.plan_path")),
+        ("ribbon.group.path", ("action.connect_sequentially", "action.solve_greedy",
+                              "action.solve_abc", "action.solve_mscga", "action.plan_path",
+                              "action.reverse_path")),
         ("ribbon.group.speed", ("action.plan_path_speeds",)))),
     ("ribbon.collision", (
         ("ribbon.group.sensor", ("action.toggle_collision_detection", "action.set_sensor_parameters", "action.create_sensor_volumes")),

@@ -1,4 +1,5 @@
 """Visual smoke capture for the integrated command UI with a real CAD model."""
+import csv
 import os
 import sys
 import json
@@ -646,6 +647,54 @@ def main_smoke():
     capture_scene("scene_tree_pose_en")
     editor.reset()
     main._set_path_point_visibility(edited_index, False)
+    original_order = main.state.optimal_path[:]
+    original_length = main.state.last_path_length
+    original_points = main.state.optimal_viewpoints_with_pose[:]
+    original_records = main.state.optimal_viewpoint_records[:]
+    records, metadata = main._ordered_pose_records()
+    main.state.speed_plan_result = main.plan_speed_profile(records)
+    main.state.last_reachability_report["path_signature"] = metadata["path_signature"]
+    main.state.last_robodk_import["program"] = "Earlier path"
+    editor.fields[0].stepUp()
+    draft = editor.draft()
+    assert draft is not None
+    reverse_action = scene.reverse_path_action
+    reverse_button = next(button for button in ribbon.widget(1).findChildren(main.QtWidgets.QToolButton)
+                          if button.defaultAction() is reverse_action)
+    assert main.tr("ribbon.group.path") == reverse_button.parentWidget().title()
+    reverse_button.click()
+    assert main.state.optimal_path == original_order[::-1]
+    assert main.state.last_path_length == original_length
+    assert all(current is previous for current, previous in
+               zip(main.state.optimal_viewpoints_with_pose, original_points))
+    assert all(current is previous for current, previous in
+               zip(main.state.optimal_viewpoint_records, original_records))
+    assert main.state.hidden_path_points == {edited_index}
+    assert main.state.speed_plan_result is None
+    assert not main.state.last_reachability_report and not main.state.last_robodk_import
+    assert scene.selected == edited_index and editor.draft() == draft
+    assert editor.label == "P{:03d}".format(len(original_order))
+    editor.reset()
+
+    reversed_csv = output / "reversed-path.csv"
+    with mock.patch.object(main.QtWidgets.QFileDialog, "getSaveFileName",
+                           return_value=(str(reversed_csv), "")):
+        main.export_path_to_csv()
+    with reversed_csv.open(newline="") as stream:
+        rows = list(csv.reader(stream))[1:]
+    assert [int(row[0]) for row in rows] == list(range(1, len(original_order) + 1))
+    assert [tuple(map(float, row[1:4])) for row in rows] == [
+        tuple(original_points[index][0].Coord()) for index in reversed(original_order)]
+    with mock.patch.object(main.state, "extrinsic_config", mapping), \
+            mock.patch.object(main, "get_robodk_import_settings", return_value={"replace": False}), \
+            mock.patch.object(main, "run_background_task", side_effect=lambda _title, _status, work, *_: work()), \
+            mock.patch.object(main, "import_planned_path") as import_path:
+        main.import_planned_path_to_robodk()
+        import_path.assert_called_once()
+        command_poses, pose_metadata = import_path.call_args.args
+    assert [record["optimal_index"] for record in pose_metadata["source_pose_records"]] == original_order[::-1]
+    assert [pose["index"] for pose in command_poses] == list(range(1, len(original_order) + 1))
+
     saved_abc_path = list(main.state.optimal_path)
     saved_abc_length = main.state.last_path_length
     print("ABC GUI worker: {} points, length {:.6f} mm".format(
@@ -671,6 +720,19 @@ def main_smoke():
     assert main.state.hidden_path_points == {edited_index}
     assert main.state.optimal_viewpoints[edited_index].X() == edited_position
     assert main.state.optimal_viewpoint_records[edited_index].kind == "manual"
+
+    def choose_reverse(menu, _location):
+        assert menu.actions() == [reverse_action]
+        reverse_action.trigger()
+
+    path_layer = scene.layers["planned_path"]
+    scene.tree.scrollToItem(path_layer)
+    with mock.patch("ui_scene._exec", side_effect=choose_reverse) as run_path_menu:
+        scene.tree.customContextMenuRequested.emit(scene.tree.visualItemRect(path_layer).center())
+    run_path_menu.assert_called_once()
+    assert main.state.optimal_path == original_order
+    saved_abc_path = original_order
+
     with mock.patch.object(main, "solve_greedy_open_path", side_effect=ValueError("test failure")):
         main.solve_with_greedy_algorithm()
     assert errors.pop().endswith("test failure")
@@ -690,7 +752,6 @@ def main_smoke():
     assert main.state.hidden_path_points == {edited_index}
     assert scene.selected == edited_index and scene.tree.currentItem() is scene.points[edited_index]
     from export_utils import write_path_pose_csv
-    import csv
     export_path = output / "edited-path.csv"
     write_path_pose_csv(export_path, main.state.optimal_viewpoints_with_pose, main.state.optimal_path)
     with export_path.open(newline="") as handle:

@@ -36,8 +36,8 @@ def available_layers(state):
     }
 
 
-def _exec(widget):
-    return (getattr(widget, "exec", None) or widget.exec_)()
+def _exec(widget, *args):
+    return (getattr(widget, "exec", None) or widget.exec_)(*args)
 
 
 class PathPointEditor:
@@ -157,10 +157,13 @@ class PathPointEditor:
 
     def load(self, token, label, pose):
         self.token = token
-        self.label = label
-        self._update_title()
+        self.set_label(label)
         self.baseline = pose
         self.reset()
+
+    def set_label(self, label):
+        self.label = label
+        self._update_title()
 
     def clear(self):
         self.token = self.baseline = self.displayed = None
@@ -283,7 +286,8 @@ class PathPointEditor:
 
 class SceneTree:
     def __init__(self, core, gui, widgets, window, set_visibility, set_point_visibility,
-                 apply_pose, draw_overlay, locate_point, is_busy, draw_viewpoint_overlay=None):
+                 apply_pose, draw_overlay, locate_point, is_busy, draw_viewpoint_overlay=None,
+                 *, reverse_path_action):
         self.qt = core.Qt
         self.widgets = widgets
         self.window = window
@@ -291,6 +295,7 @@ class SceneTree:
         self.set_point_visibility = set_point_visibility
         self.draw_overlay = draw_overlay
         self.locate_point = locate_point
+        self.reverse_path_action = reverse_path_action
         self.state = None
         self.identity = None
         self.route = ()
@@ -487,6 +492,7 @@ class SceneTree:
         self.state = state
         identity = (state.workstation_id, state.viewpoint_generation, id(state.optimal_viewpoints))
         route = tuple(state.optimal_path)
+        self.reverse_path_action.setEnabled(len(route) >= 2)
         previous_identity = self.identity
         if identity != previous_identity or route != self.route:
             self.identity, self.route = identity, route
@@ -531,8 +537,10 @@ class SceneTree:
         if self.editor.token is not None:
             pose = path_point_pose(state, self.selected)
             label = self.points[self.selected].text(0)
-            if pose != self.editor.baseline or label != self.editor.label:
+            if pose != self.editor.baseline:
                 self.editor.load((*identity, self.selected), label, pose)
+            elif label != self.editor.label:
+                self.editor.set_label(label)
         self.editor._update_controls()
 
     def _sync_frames(self, state, retranslate=False):
@@ -717,6 +725,12 @@ class SceneTree:
 
     def _menu(self, location):
         item = self.tree.itemAt(location)
+        if item is self.layers["planned_path"] and not item.isDisabled():
+            menu = self.widgets.QMenu(self.tree)
+            menu.addAction(self.reverse_path_action)
+            _exec(menu, self.tree.viewport().mapToGlobal(location))
+            menu.deleteLater()
+            return
         key = item.data(0, self.frame_role) if item is not None else None
         if self.frames is not None and key:
             menu = self.widgets.QMenu(self.tree)

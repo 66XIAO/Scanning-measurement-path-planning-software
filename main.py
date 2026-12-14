@@ -1589,6 +1589,23 @@ def plan_path(event=None):
     _run_path_solver("greedy", confirm=False, notify=False)
 
 
+def reverse_path(event=None):
+    if _workstation_busy():
+        show_topmost_message(tr("common.prompt"), tr("workstation.busy"), type="warning")
+        return
+    if len(state.optimal_path) < 2:
+        return
+
+    had_analysis = state.speed_plan_result is not None or bool(state.last_reachability_report)
+    state.optimal_path.reverse()
+    state.invalidate_after_path_order()
+    _record_operation("reverse_path", {"points": len(state.optimal_path)})
+    _do_render(fit_all=False)
+    message = tr("scene.path.reversed_recompute" if had_analysis else "scene.path.reversed")
+    _update_workflow(message)
+    set_status_message(message)
+
+
 # ---------------------------------------------------------------------------
 # 11. Export handler
 # ---------------------------------------------------------------------------
@@ -2516,6 +2533,7 @@ def run():
                            "action.solve_abc")
     _add_translated_action("Path Planning", solve_with_mscga_algorithm,
                            "action.solve_mscga")
+    _add_translated_action("Path Planning", reverse_path, "action.reverse_path")
     _add_translated_action("Path Planning", analyze_planned_path_reachability,
                            "action.analyze_ur10_reachability")
     _add_translated_action("Path Planning", repair_ur10_reachability_failures,
@@ -2652,7 +2670,8 @@ def run():
         QtCore, QtGui, QtWidgets, window, _set_layer_visibility, _set_path_point_visibility,
         _apply_scene_pose, lambda index, draft: _point_overlay.show(state, index, draft),
         _locate_path_point, _workstation_busy,
-        lambda frames, samples: _viewpoint_overlay.show(frames, samples, state.workpiece_coordinate_system_size))
+        lambda frames, samples: _viewpoint_overlay.show(frames, samples, state.workpiece_coordinate_system_size),
+        reverse_path_action=actions_by_key["action.reverse_path"])
     _workspace_ui.can_change_layout = _resolve_pose_draft
     for key in LAYER_ACTIONS:
         actions_by_key[key].setCheckable(True)
